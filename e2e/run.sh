@@ -1094,6 +1094,11 @@ step restore-platform "restore platform: the forge, Komodo and Keycloak back to 
       python3 -c "import json,sys; print(json.load(sys.stdin)[\"access_token\"])")
     curl -s -o /dev/null -w "%{http_code}" -X "$1" -H "Authorization: Bearer $token" -H "content-type: application/json" "http://$NET.203:8080/admin/realms$2" ${3:+-d "$3"}; }
   repo_status() { curl -s -o /dev/null -w "%{http_code}" -H "authorization: token $(cred forgeToken)" "$GITEA/api/v1/repos/urbex/$1"; }
+  # The commit made after the backup, left by an earlier run, goes first:
+  # bootstrap would push it before the backup.
+  if [ -e /work/gitops/restore-newer.txt ]; then
+    (cd /work/gitops && git rm -q restore-newer.txt && git commit -qm "e2e: cleanup") || fail "could not remove restore-newer.txt"
+  fi
   # The file layer on a share, as the backups step sets it up.
   grep -q "^backups:" /work/gitops/urbex.platform.yaml ||
     printf "storage:\n  shares:\n    nas:\n      path: /mnt/pve/e2e-nas\nbackups:\n  files:\n    target: share:nas/urbex\n" >>/work/gitops/urbex.platform.yaml
@@ -1101,7 +1106,11 @@ step restore-platform "restore platform: the forge, Komodo and Keycloak back to 
     echo "{\"mp0\": \"/mnt/pve/e2e-nas,mp=/mnt/urbex-backup\"}" >/work/pve-lxc-$vmid.json
   done
   urbex bootstrap >/tmp/bootstrap.log 2>&1 || { cat /tmp/bootstrap.log; fail "bootstrap with the file layer failed"; }
-  # Before the backup: what must come back. After it: what must go.
+  # Before the backup: what must come back. After it: what must go -
+  # gone before the backup too, also when an earlier run left it.
+  komodo_api write/DeleteVariable "{\"name\": \"URBEX_RESTORE_GONE\"}" >/dev/null
+  gitea_api DELETE /repos/urbex/restore-gone >/dev/null
+  kc DELETE /restore-gone >/dev/null
   gitea_api POST /orgs/urbex/repos "{\"name\": \"restore-kept\"}" >/dev/null
   [ "$(kc POST "" "{\"realm\": \"restore-kept\", \"enabled\": true}")" = 201 ] || [ "$(keycloak_realm restore-kept)" = 200 ] || fail "could not create the realm restore-kept"
   out=$(run_action urbex-backup)
@@ -1112,7 +1121,7 @@ step restore-platform "restore platform: the forge, Komodo and Keycloak back to 
   [ "$(kc POST "" "{\"realm\": \"restore-gone\", \"enabled\": true}")" = 201 ] || fail "could not create the realm restore-gone"
   komodo_api write/CreateVariable "{\"name\": \"URBEX_RESTORE_GONE\", \"value\": \"after the backup\"}" >/dev/null
   [ "$(komodo_variable URBEX_RESTORE_GONE)" = "after the backup" ] || fail "could not create the Komodo variable"
-  echo "change after the backup" >/work/gitops/restore-newer.txt
+  date +%s%N >/work/gitops/restore-newer.txt
   (cd /work/gitops && git add restore-newer.txt && git commit -qm "e2e: a commit after the backup" && git push -q "$(gitops_remote)" HEAD:main) || fail "could not push to the GitOps repo"
 
   # Without --yes: what it would restore, nothing restored.
@@ -1139,7 +1148,7 @@ step restore-platform "restore platform: the forge, Komodo and Keycloak back to 
   # Clean up, and the file layer off again, as the backups step leaves it.
   gitea_api DELETE /repos/urbex/restore-kept >/dev/null
   kc DELETE /restore-kept >/dev/null
-  (cd /work/gitops && git rm -q restore-newer.txt && git commit -qm "e2e: cleanup")
+  (cd /work/gitops && git rm -q restore-newer.txt && git commit -qm "e2e: cleanup") || fail "could not remove restore-newer.txt"
   sed -i "/^storage:/,\$d" /work/gitops/urbex.platform.yaml
   urbex bootstrap >/tmp/bootstrap.log 2>&1 || { cat /tmp/bootstrap.log; fail "bootstrap with the file layer off failed"; }
   rm -f /work/pve-lxc-9000.json /work/pve-lxc-9001.json /work/pve-lxc-9003.json

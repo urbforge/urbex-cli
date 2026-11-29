@@ -205,7 +205,17 @@
   hosts: "{{ 'urbex_komodo' if restore_snapshots is defined else 'restore_nothing' }}"
   become: true
   gather_facts: false
-  vars: *restic_vars
+  vars:
+    <<: *restic_vars
+    # Komodo's CLI in Core's image, on Core's database, with the
+    # snapshot's database backups at /restore.
+    km: >-
+      docker compose --env-file compose.env run --rm --no-deps
+      -v {{ restore_dir }}/komodo:/restore --entrypoint /bin/sh core -c
+      'KOMODO_CLI_DATABASE_TARGET_ADDRESS="$KOMODO_DATABASE_ADDRESS"
+      KOMODO_CLI_DATABASE_TARGET_USERNAME="$KOMODO_DATABASE_USERNAME"
+      KOMODO_CLI_DATABASE_TARGET_PASSWORD="$KOMODO_DATABASE_PASSWORD"
+      exec km "$@"' km
   tasks:
     - name: Restore Komodo's database
       when: restore_snapshots.komodo is defined
@@ -228,18 +238,59 @@
             - name: Say why the restore failed
               fail:
                 msg: "restic restore failed: {{ restored.stderr | default('') }}"
+        # Its folders are named by date (2026-11-29_06-10-41); Stats.gz
+        # beside them isn't one.
         - name: Find the newest database backup in it
-          shell: ls -1 {{ restore_dir }}/komodo | sort | tail -n 1
+          shell: find {{ restore_dir }}/komodo -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n 1
           register: newest
           changed_when: false
           failed_when: newest.stdout == ""
-        - name: km database restore
+        # km restores into its "target" database, configured apart from
+        # Core's (KOMODO_CLI_DATABASE_TARGET_*): Core's own, here. It adds
+        # the backup's documents to what is there, so the database is
+        # dropped first - after a copy of it as it is now, in Komodo's own
+        # backups folder, put back if the restore fails.
+        - name: km database backup of Komodo as it is now
           command: >-
-            docker compose --env-file compose.env run --rm --no-deps
-            -v {{ restore_dir }}/komodo:/restore --entrypoint km
-            core database restore --backups-folder /restore --restore-folder {{ newest.stdout }} --yes
+            {{ km }} database backup --yes
           args:
             chdir: /opt/urbex
+          register: before
+        - name: Find that copy
+          shell: find /etc/komodo/backups -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n 1
+          register: before_folder
+          changed_when: false
+          failed_when: before_folder.stdout == ""
+        - name: Restore the backup's database
+          block:
+            - name: Drop Komodo's database
+              command: >-
+                docker compose --env-file compose.env exec -T postgres
+                sh -c 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'
+              args:
+                chdir: /opt/urbex
+                stdin: "select documentdb_api.drop_database('komodo');"
+              register: dropped
+            - name: km database restore
+              command: >-
+                {{ km }} database restore --backups-folder /restore --restore-folder {{ newest.stdout }} --yes
+              args:
+                chdir: /opt/urbex
+          rescue:
+            - name: Put Komodo's database back as it was before
+              when: dropped is changed
+              shell: >-
+                docker compose --env-file compose.env exec -T postgres
+                sh -c 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'
+                <<< "select documentdb_api.drop_database('komodo');" &&
+                {{ km }} database restore --backups-folder /backups --restore-folder {{ before_folder.stdout }} --yes
+              args:
+                chdir: /opt/urbex
+                executable: /bin/bash
+              ignore_errors: true
+            - name: Fail with the restore's error
+              fail:
+                msg: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('failed')) | regex_replace('\\s+', ' ') | truncate(600) }} (Komodo's database is back as it was before)"
       rescue:
         - name: Remember the failure
           set_fact:
