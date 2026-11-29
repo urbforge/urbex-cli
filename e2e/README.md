@@ -51,6 +51,7 @@ file's order, whatever order you name them in.
 | `group` | the platform; it destroys a `site`, `shop` or `box` an earlier run left |
 | `network` | the platform; it destroys a `site`, `shop`, `box` or `vpn` an earlier run left |
 | `backups` | the platform, built by a run that has this step (its machines bind the node's share); it switches the file layer on, then off again |
+| `restore-platform` | as `backups`: it switches the file layer on, backs up, restores, then switches it off again |
 
 ## What is real and what isn't
 
@@ -162,6 +163,13 @@ runner and fails the test on the first assertion that doesn't hold:
     one snapshot per machine, with the dumps, in one repository in the
     share. Switched off, its Stacks and variables go and the services
     stay up.
+21. `urbex restore platform` (`restore-platform`): after a backup run, a
+    repository and a Keycloak realm deleted, others created, a Komodo
+    variable added and a commit pushed to the GitOps repo; without
+    `--yes` it only names the run's snapshots, with it the forge, Komodo
+    and Keycloak are as the run left them - what was deleted is back,
+    what was added is gone, their Stacks run - and `urbex bootstrap`
+    pushes the working copy's newer commit back to the forge.
 
 ## When a step fails
 
