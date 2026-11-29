@@ -740,8 +740,11 @@ step linked "linked applications: each starts once what it uses is ready, with w
   # Each consumer has its own role and schema on db (ADR-0030): it logs
   # in with its DATABASE_URL, writes and reads in its schema without
   # naming it, and can touch neither the other one'"'"'s schema nor public.
+  # The client is the Debian image, not Alpine: on the host network musl
+  # asks both of the LXC'"'"'s nameservers at once and takes the first
+  # answer, and the network'"'"'s resolver says NXDOMAIN for db.<project>.
   sql() { # sql <octet> <service> <statement>: as the service, from its LXC
-    on $1 "docker run --rm --network host docker.io/library/postgres:17-alpine psql \"\$(docker exec shop-$2-prod-app-1 printenv DATABASE_URL)\" -X -q -A -t -v ON_ERROR_STOP=1 -c \"$3\"" 2>&1
+    on $1 "docker run --rm --network host docker.io/library/postgres:17 psql \"\$(docker exec shop-$2-prod-app-1 printenv DATABASE_URL)\" -X -q -A -t -v ON_ERROR_STOP=1 -c \"$3\"" 2>&1
   }
   sql 213 api "CREATE TABLE notes (v text); INSERT INTO notes VALUES ('"'"'from api'"'"')" || fail "api cannot write in its schema"
   sql 214 web "CREATE TABLE notes (v text); INSERT INTO notes VALUES ('"'"'from web'"'"')" || fail "web cannot write in its schema"
