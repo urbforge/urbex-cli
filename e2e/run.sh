@@ -747,8 +747,8 @@ step linked "linked applications: each starts once what it uses is ready, with w
   sql 214 web "CREATE TABLE notes (v text); INSERT INTO notes VALUES ('"'"'from web'"'"')" || fail "web cannot write in its schema"
   [ "$(sql 213 api "SELECT v FROM notes")" = "from api" ] || fail "api reads $(sql 213 api "SELECT v FROM notes"), not its own row"
   [ "$(sql 213 api "SELECT current_schema()")" = api ] || fail "api'"'"'s search_path is not its schema"
-  sql 213 api "SELECT v FROM web.notes" | grep -q "permission denied" || fail "api can read web'"'"'s schema"
-  sql 214 web "CREATE TABLE public.t (v int)" | grep -q "permission denied" || fail "web can create in public"
+  out=$(sql 213 api "SELECT v FROM web.notes" || true); echo "$out" | grep -q "permission denied" || fail "api can read web'"'"'s schema: $out"
+  out=$(sql 214 web "CREATE TABLE public.t (v int)" || true); echo "$out" | grep -q "permission denied" || fail "web can create in public: $out"
   # The admin, password and all, is no application'"'"'s.
   if on 213 "docker exec shop-api-prod-app-1 printenv" | grep -q "^POSTGRES_PASSWORD="; then fail "api has the server'"'"'s password"; fi
   urbex status prod >/tmp/status.log 2>&1
