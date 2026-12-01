@@ -1,0 +1,80 @@
+# Managed by urbex bootstrap (Stack urbex-observability, ADR-0027).
+#
+# The alerts of the backups (ADR-0036 in urbforge/urbex,
+# urbforge/urbex-cli#124), from the metrics the Komodo Action urbex-backup
+# writes after each run and Komodo's telemetry agent sends: each machine's
+# last backup in each layer that runs (proxmox, files), and the last run.
+# Without backups configured there are no series, and no alert. The
+# runbook is docs/cookbook.md#the-backups-alert in
+# urbforge/urbex.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: urbex-backups
+    folder: urbex
+    interval: 5m
+    rules:
+      # A machine's last backup in a layer is older than 36 hours - a day
+      # and a half: one late run is none - or, for a machine without one,
+      # the layer has backed it up for that long. The Action rereads every
+      # machine's last backup on each run, from the storage and from
+      # restic; if it stops running, these ages keep growing all the same.
+      - uid: urbex-backup-stale
+        title: A machine has no recent backup
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: urbex-prometheus
+            model:
+              refId: A
+              instant: true
+              expr: '(time() - max by (machine, layer) (urbex_backup_last_success_timestamp_seconds or urbex_backup_expected_since_timestamp_seconds)) / 3600'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [36] } }]
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels: { kind: platform, service: komodo, severity: critical }
+        annotations:
+          summary: '{{ $labels.machine }} has no {{ $labels.layer }} backup in the last {{ printf "%.0f" $values.B.Value }} hours.'
+          description: 'The backup Action urbex-backup runs every day: see why it failed in its error lines in Grafana ({source="urbex-backup", level="error"}) or its last run in Komodo, and urbex doctor. Runbook: docs/cookbook.md#the-backups-alert in urbforge/urbex.'
+      # The last run failed: a dump, a vzdump, restic, the retention - the
+      # machines may still have a recent backup, but something needs a
+      # look before the next run.
+      - uid: urbex-backup-failed
+        title: The last backup run failed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: urbex-prometheus
+            model:
+              refId: A
+              instant: true
+              expr: 'max(urbex_backup_last_run_success)'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: lt, params: [1] } }]
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels: { kind: platform, service: komodo, severity: warning }
+        annotations:
+          summary: The last run of the backup Action urbex-backup failed.
+          description: 'What failed is in its error lines in Grafana ({source="urbex-backup", level="error"}), its last run in Komodo and urbex status. Runbook: docs/cookbook.md#the-backups-alert in urbforge/urbex.'

@@ -7,6 +7,9 @@
   loop:
     - /etc/komodo
     - /etc/komodo/backups
+    # The backup Action's metrics, which this LXC's telemetry agent sends
+    # to Prometheus (urbforge/urbex-cli#124).
+    - /etc/komodo/metrics
 
 # Holds the Komodo admin/DB/JWT/webhook secrets, taken from the
 # environment of the machine running urbex bootstrap - never from a file

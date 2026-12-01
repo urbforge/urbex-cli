@@ -20,6 +20,14 @@ const (
 	BackupProcedure      = "urbex-backup"
 	BackupConfigVariable = "URBEX_BACKUP_CONFIG"
 	BackupTokenVariable  = "URBEX_PROXMOX_BACKUP_TOKEN"
+	// BackupStateVariable is where the Action keeps each machine's last
+	// backups and its last run (urbforge/urbex-cli#124): urbex status
+	// and doctor read it.
+	BackupStateVariable = "URBEX_BACKUP_STATE"
+	// BackupMetricsDir is the folder of Komodo's LXC where the Action
+	// writes the same as Prometheus metrics, which the LXC's telemetry
+	// agent sends.
+	BackupMetricsDir = "/etc/komodo/metrics"
 	// DumpPostgresTag marks the Stacks of the projects' PostgreSQL
 	// servers, which the Action dumps before the backup
 	// (platform/komodo/backup_logic.ts).

@@ -13,6 +13,14 @@ prometheus.exporter.unix "lxc" {
   procfs_path = "/host/proc"
   sysfs_path  = "/host/sys"
   rootfs_path = "/host/root"
+{{- if .Textfiles }}
+
+  // Metrics that a service writes in files: the backup Action's, on
+  // Komodo's LXC (urbforge/urbex-cli#124).
+  textfile {
+    directory = "/host/root{{ .Textfiles }}"
+  }
+{{- end }}
 }
 
 prometheus.scrape "lxc" {

@@ -280,3 +280,176 @@ export function resticForgetCommand(keep: FilesConfig["keep"], prune: boolean): 
 
 /** restic check, reading a tenth of the data: the whole over months, without a day's download. */
 export const RESTIC_CHECK = "(set -e; restic check --read-data-subset=10%)";
+
+// --- monitoring (urbforge/urbex-cli#124) ----------------------------------
+//
+// After the backups, each run reads, per machine and per layer, the last
+// backup that exists - the Proxmox layer's from the storage's list of
+// backups, the file layer's from restic's list of snapshots - so a lost
+// state or a backup taken by hand is never wrong for long. It keeps them
+// in the variable URBEX_BACKUP_STATE (urbex status and doctor read it)
+// and writes them as Prometheus metrics in a file the Komodo LXC's
+// telemetry agent sends to Prometheus, where Grafana alerts on them.
+
+/** A layer of the backups. */
+export type Layer = "proxmox" | "files";
+
+/** The last backup of a machine in a layer: when (Unix seconds) and its size in bytes. */
+export interface Latest {
+  at: number;
+  size: number;
+}
+
+/** A machine's backups in a layer, as the state keeps them. */
+export interface LayerState {
+  /** Since when the layer backs the machine up (Unix seconds): the alert's start for one never backed up. */
+  since: number;
+  /** The last backup, if any. */
+  last?: number;
+  size?: number;
+}
+
+/** URBEX_BACKUP_STATE. */
+export interface BackupState {
+  /** The last run: when it ended (Unix seconds), whether it succeeded, what failed. */
+  run?: { at: number; ok: boolean; failures: string[] };
+  /** By machine (hostname), by layer. */
+  machines: Record<string, Partial<Record<Layer, LayerState>>>;
+}
+
+/** The state from the variable's value; an empty one if there is none or it can't be read. */
+export function parseBackupState(text: string | undefined): BackupState {
+  try {
+    const s = JSON.parse(text ?? "");
+    if (s && typeof s === "object" && s.machines && typeof s.machines === "object") return s as BackupState;
+  } catch { /* none yet, or not ours */ }
+  return { machines: {} };
+}
+
+/** The path that lists a machine's backups on the storage: ctime and size of each. */
+export function backupsPath(cfg: BackupConfig, vmid: number): string {
+  const q = new URLSearchParams({ content: "backup", vmid: String(vmid) });
+  return `/nodes/${cfg.node}/storage/${encodeURIComponent(cfg.storage)}/content?${q}`;
+}
+
+/** The newest of a machine's backups on the storage; undefined if it has none. */
+export function proxmoxLatest(content: { ctime?: number; size?: number }[]): Latest | undefined {
+  let latest: Latest | undefined;
+  for (const b of content) {
+    const at = Number(b.ctime ?? 0);
+    if (at > 0 && (!latest || at > latest.at)) latest = { at, size: Number(b.size ?? 0) };
+  }
+  return latest;
+}
+
+/** Lists a host's last snapshot of the platform's, as JSON. */
+export function resticLatestCommand(host: string): string {
+  return `(set -e; restic snapshots --json --latest 1 --host ${host} --tag ${PLATFORM_SNAPSHOT_TAG})`;
+}
+
+/**
+ * The newest snapshot in restic snapshots --json's output - its time and
+ * the size of what it saved - null if there is none; undefined if the
+ * output isn't a list of snapshots.
+ */
+export function resticLatest(output: string): Latest | null | undefined {
+  // restic prints the list on one line; the terminal adds its own around it.
+  let snapshots: any;
+  for (const line of output.replace(/\x1b\x5b[0-9;?]*[A-Za-z]/g, "").split(/[\r\n]+/)) {
+    const t = line.trim();
+    if (!t.startsWith("[")) continue;
+    try {
+      const v = JSON.parse(t);
+      if (Array.isArray(v)) snapshots = v;
+    } catch { /* not the list */ }
+  }
+  if (!snapshots) return undefined;
+  let latest: Latest | null = null;
+  for (const s of snapshots) {
+    const at = Math.floor(Date.parse(s?.time ?? "") / 1000);
+    if (!Number.isFinite(at)) continue;
+    if (!latest || at > latest.at) latest = { at, size: Number(s?.summary?.total_bytes_processed ?? 0) };
+  }
+  return latest;
+}
+
+/**
+ * What a run saw of a layer: each machine it backs up and its last
+ * backup - null if it has none, undefined if it couldn't be read.
+ */
+export type Seen = { machine: string; latest: Latest | null | undefined }[];
+
+/**
+ * The state after a run. The layers that don't run are dropped; for one
+ * that runs, seen lists its machines now - a machine it no longer backs
+ * up is dropped - and a layer the run couldn't list (seen absent) keeps
+ * what it had. A backup that couldn't be read keeps the last one known.
+ */
+export function nextBackupState(
+  prev: BackupState,
+  layers: Layer[],
+  seen: Partial<Record<Layer, Seen>>,
+  run: { at: number; ok: boolean; failures: string[] },
+): BackupState {
+  const machines: BackupState["machines"] = {};
+  const put = (machine: string, layer: Layer, s: LayerState) => (machines[machine] ??= {})[layer] = s;
+  for (const layer of layers) {
+    const now = seen[layer];
+    if (!now) {
+      for (const [m, ls] of Object.entries(prev.machines)) if (ls[layer]) put(m, layer, ls[layer]!);
+      continue;
+    }
+    for (const { machine, latest } of now) {
+      const before = prev.machines[machine]?.[layer];
+      const s: LayerState = { since: before?.since ?? run.at };
+      if (latest) {
+        s.last = latest.at;
+        s.size = latest.size;
+      } else if (latest === undefined && before?.last !== undefined) {
+        s.last = before.last;
+        s.size = before.size;
+      }
+      put(machine, layer, s);
+    }
+  }
+  return { run, machines };
+}
+
+/** Where the Action writes its metrics: /etc/komodo/metrics on the Komodo LXC, which its telemetry agent reads. */
+export const METRICS_FILE = "/metrics/urbex-backup.prom";
+
+const label = (v: string) => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+
+/**
+ * The state as Prometheus metrics (the text format of node exporter's
+ * textfile collector), by machine and layer: the last backup's time and
+ * size, since when the layer backs the machine up; and the last run's
+ * time and outcome.
+ */
+export function backupMetrics(state: BackupState): string {
+  const families: [string, string, string[]][] = [
+    ["urbex_backup_last_success_timestamp_seconds", "When the machine's last backup in the layer was taken.", []],
+    ["urbex_backup_last_size_bytes", "The size of the machine's last backup in the layer.", []],
+    ["urbex_backup_expected_since_timestamp_seconds", "Since when the layer backs the machine up.", []],
+  ];
+  for (const machine of Object.keys(state.machines).sort()) {
+    for (const layer of ["proxmox", "files"] as Layer[]) {
+      const s = state.machines[machine][layer];
+      if (!s) continue;
+      const l = `{machine="${label(machine)}",layer="${layer}"}`;
+      if (s.last !== undefined) {
+        families[0][2].push(`${families[0][0]}${l} ${s.last}`);
+        families[1][2].push(`${families[1][0]}${l} ${s.size ?? 0}`);
+      }
+      families[2][2].push(`${families[2][0]}${l} ${s.since}`);
+    }
+  }
+  if (state.run) {
+    families.push(["urbex_backup_last_run_timestamp_seconds", "When the last backup run ended.", [`urbex_backup_last_run_timestamp_seconds ${state.run.at}`]]);
+    families.push(["urbex_backup_last_run_success", "Whether the last backup run succeeded: 1, or 0 if anything failed.", [`urbex_backup_last_run_success ${state.run.ok ? 1 : 0}`]]);
+  }
+  return families
+    .filter(([, , lines]) => lines.length > 0)
+    .map(([name, help, lines]) => `# HELP ${name} ${help}\n# TYPE ${name} gauge\n${lines.join("\n")}\n`)
+    .join("");
+}

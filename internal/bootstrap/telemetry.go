@@ -29,10 +29,13 @@ const TelemetryDir = PlatformStacksDir + "/telemetry"
 // service and, for a project's, project and environment - and whether it
 // ships the app's logs (a project's observability.logs).
 type TelemetryAgent struct {
-	Host               string
-	Kind, Service      string
-	Project, Env       string
-	Logs               bool
+	Host          string
+	Kind, Service string
+	Project, Env  string
+	Logs          bool
+	// Textfiles is a folder of the LXC with metrics files (.prom) that
+	// the agent sends too: the backup Action's, on Komodo's.
+	Textfiles          string
 	LokiPushURL        string
 	PrometheusWriteURL string
 	LXCLabels          []Label
@@ -110,7 +113,11 @@ func TelemetryStackConfig(host string, internal Endpoints, org string) komodo.St
 func (o *Orchestrator) baseTelemetryAgents() []TelemetryAgent {
 	var agents []TelemetryAgent
 	for _, svc := range BaseServicesFor(o.Config) {
-		agents = append(agents, TelemetryAgent{Host: Hostname(svc.Name), Kind: PlatformTag, Service: svc.Name, Logs: true})
+		a := TelemetryAgent{Host: Hostname(svc.Name), Kind: PlatformTag, Service: svc.Name, Logs: true}
+		if svc.Name == "komodo" {
+			a.Textfiles = BackupMetricsDir
+		}
+		agents = append(agents, a)
 	}
 	return agents
 }

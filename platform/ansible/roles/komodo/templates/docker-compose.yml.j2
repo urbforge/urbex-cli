@@ -57,6 +57,9 @@ services:
     volumes:
       - keys:/config/keys
       - /etc/komodo/backups:/backups
+      # The backup Action writes its metrics here; the LXC's telemetry
+      # agent reads them (urbforge/urbex-cli#124).
+      - /etc/komodo/metrics:/metrics
 
   periphery:
     image: ghcr.io/moghtech/komodo-periphery:{{ komodo_version }}

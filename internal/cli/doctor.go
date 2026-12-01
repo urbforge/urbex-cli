@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -109,6 +110,13 @@ docs/reference/cli.md in urbforge/urbex.`,
 				}
 				doctor.FilesBackupChecks(cfg, doctor.FilesCredentials{Password: creds.BackupPassword, S3KeyID: creds.BackupS3AccessKeyID,
 					S3Secret: creds.BackupS3SecretAccessKey, SecretsStored: creds.BackupSecretsStored}, shareCommands, shareErr, r)
+				var st *bootstrap.BackupState
+				var stErr error
+				v := backupKomodo(cfg, creds)
+				if v != nil {
+					st, stErr = bootstrap.ReadBackupState(ctx, v)
+				}
+				doctor.LastBackupChecks(cfg, v != nil, st, stErr, time.Now(), r)
 			}
 			var cf doctor.CloudflareReader
 			if cfg != nil && creds.CloudflareToken != "" {
