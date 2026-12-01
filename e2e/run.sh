@@ -748,15 +748,18 @@ step linked "linked applications: each starts once what it uses is ready, with w
   # Each consumer has its own role and schema on db (ADR-0030): it logs
   # in with its DATABASE_URL, writes and reads in its schema without
   # naming it, and can touch neither the other one'"'"'s schema nor public.
+  # The client is the Debian image, not Alpine: on the host network musl
+  # asks both of the LXC'"'"'s nameservers at once and takes the first
+  # answer, and the network'"'"'s resolver says NXDOMAIN for db.<project>.
   sql() { # sql <octet> <service> <statement>: as the service, from its LXC
-    on $1 "docker run --rm --network host docker.io/library/postgres:17-alpine psql \"\$(docker exec shop-$2-prod-app-1 printenv DATABASE_URL)\" -X -q -A -t -v ON_ERROR_STOP=1 -c \"$3\"" 2>&1
+    on $1 "docker run --rm --network host docker.io/library/postgres:17 psql \"\$(docker exec shop-$2-prod-app-1 printenv DATABASE_URL)\" -X -q -A -t -v ON_ERROR_STOP=1 -c \"$3\"" 2>&1
   }
   sql 213 api "CREATE TABLE notes (v text); INSERT INTO notes VALUES ('"'"'from api'"'"')" || fail "api cannot write in its schema"
   sql 214 web "CREATE TABLE notes (v text); INSERT INTO notes VALUES ('"'"'from web'"'"')" || fail "web cannot write in its schema"
   [ "$(sql 213 api "SELECT v FROM notes")" = "from api" ] || fail "api reads $(sql 213 api "SELECT v FROM notes"), not its own row"
   [ "$(sql 213 api "SELECT current_schema()")" = api ] || fail "api'"'"'s search_path is not its schema"
-  sql 213 api "SELECT v FROM web.notes" | grep -q "permission denied" || fail "api can read web'"'"'s schema"
-  sql 214 web "CREATE TABLE public.t (v int)" | grep -q "permission denied" || fail "web can create in public"
+  out=$(sql 213 api "SELECT v FROM web.notes" || true); echo "$out" | grep -q "permission denied" || fail "api can read web'"'"'s schema: $out"
+  out=$(sql 214 web "CREATE TABLE public.t (v int)" || true); echo "$out" | grep -q "permission denied" || fail "web can create in public: $out"
   # The admin, password and all, is no application'"'"'s.
   if on 213 "docker exec shop-api-prod-app-1 printenv" | grep -q "^POSTGRES_PASSWORD="; then fail "api has the server'"'"'s password"; fi
   urbex status prod >/tmp/status.log 2>&1
