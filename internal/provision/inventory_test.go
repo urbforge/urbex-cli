@@ -23,7 +23,7 @@ func TestWriteInventory_PublicServiceGroup(t *testing.T) {
 		Hostname("my-app", "worker", "staging"): {IP: "192.168.1.211", VMID: 9101},
 	}
 
-	if err := writeInventory(repoPath, ansibleDir, "my-app", "staging", services, allocations, bootstrap.Endpoints{}, true, true); err != nil {
+	if err := writeInventory(repoPath, ansibleDir, "my-app", "staging", services, allocations, bootstrap.Endpoints{}, nil, true, true); err != nil {
 		t.Fatalf("writeInventory: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(ansibleDir, "inventory.yml"))
@@ -58,7 +58,7 @@ func TestWriteInventory_NoQuickTunnelNoPublicGroup(t *testing.T) {
 	// cloudflare.quickTunnel isn't set - must leave the group out
 	// entirely: an empty group still makes Ansible warn about an
 	// unmatched host pattern.
-	if err := writeInventory(repoPath, ansibleDir, "my-app", "staging", services, allocations, bootstrap.Endpoints{}, true, false); err != nil {
+	if err := writeInventory(repoPath, ansibleDir, "my-app", "staging", services, allocations, bootstrap.Endpoints{}, nil, true, false); err != nil {
 		t.Fatalf("writeInventory: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(ansibleDir, "inventory.yml"))
@@ -82,7 +82,7 @@ func TestWriteInventory_VolumePaths(t *testing.T) {
 		"my-app-db-prod":  {IP: "10.0.0.10"},
 		"my-app-web-prod": {IP: "10.0.0.11"},
 	}
-	if err := writeInventory(repoPath, ansibleDir, "my-app", "prod", services, allocations, bootstrap.Endpoints{}, true, false); err != nil {
+	if err := writeInventory(repoPath, ansibleDir, "my-app", "prod", services, allocations, bootstrap.Endpoints{}, nil, true, false); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(ansibleDir, "inventory.yml"))
@@ -114,7 +114,7 @@ func TestWriteInventory_GroupIsOneHost(t *testing.T) {
 		"media-arr-prod":      {IP: "10.0.0.10"},
 		"media-jellyfin-prod": {IP: "10.0.0.11"},
 	}
-	if err := writeInventory(repoPath, ansibleDir, "media", "prod", services, allocations, bootstrap.Endpoints{}, true, false); err != nil {
+	if err := writeInventory(repoPath, ansibleDir, "media", "prod", services, allocations, bootstrap.Endpoints{}, nil, true, false); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(ansibleDir, "inventory.yml"))
@@ -131,7 +131,7 @@ func TestWriteInventory_GroupIsOneHost(t *testing.T) {
 	// A Quick Tunnel publishes one application per machine.
 	services[0].Public, services[0].Port = true, 8989
 	services[1].Public, services[1].Port = true, 7878
-	if err := writeInventory(repoPath, ansibleDir, "media", "prod", services, allocations, bootstrap.Endpoints{}, true, true); err == nil || !strings.Contains(err.Error(), "radarr") {
+	if err := writeInventory(repoPath, ansibleDir, "media", "prod", services, allocations, bootstrap.Endpoints{}, nil, true, true); err == nil || !strings.Contains(err.Error(), "radarr") {
 		t.Errorf("two public applications on one Quick Tunnel machine: %v", err)
 	}
 }
@@ -143,11 +143,26 @@ func TestWriteInventory_RegistryMirrors(t *testing.T) {
 	services := []manifest.Service{{Name: "web", Image: "nginx", Version: "1"}}
 	allocations := map[string]allocation.Entry{"my-app-web-prod": {IP: "10.0.0.10"}}
 	ep := bootstrap.Endpoints{RegistryMirrors: []string{"http://10.0.0.5:5000", "https://mirror.example.com"}}
-	if err := writeInventory(repoPath, ansibleDir, "my-app", "prod", services, allocations, ep, true, false); err != nil {
+	if err := writeInventory(repoPath, ansibleDir, "my-app", "prod", services, allocations, ep, []string{"192.168.1.202"}, true, false); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(ansibleDir, "inventory.yml"))
 	if !strings.Contains(string(data), "docker_registry_mirrors: http://10.0.0.5:5000,https://mirror.example.com") {
 		t.Errorf("no mirrors in the inventory:\n%s", data)
+	}
+}
+
+// The machines' nameservers reach the common role, which writes them to
+// a running LXC's /etc/resolv.conf (urbforge/urbex-cli#182).
+func TestWriteInventory_Nameservers(t *testing.T) {
+	repoPath, ansibleDir := t.TempDir(), t.TempDir()
+	services := []manifest.Service{{Name: "web", Image: "nginx", Version: "1"}}
+	allocations := map[string]allocation.Entry{"my-app-web-prod": {IP: "10.0.0.10"}}
+	if err := writeInventory(repoPath, ansibleDir, "my-app", "prod", services, allocations, bootstrap.Endpoints{}, []string{"192.168.1.202"}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(ansibleDir, "inventory.yml"))
+	if !strings.Contains(string(data), "urbex_nameservers: 192.168.1.202\n") {
+		t.Errorf("no urbex_nameservers in the inventory:\n%s", data)
 	}
 }

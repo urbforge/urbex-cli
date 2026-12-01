@@ -68,7 +68,14 @@ variable "dns_servers" {
   type        = list(string)
   default     = []
   nullable    = false
-  description = "Nameservers of the LXCs; empty copies the Proxmox host's."
+  description = "Nameservers of the LXCs but Technitium's: Technitium only (ADR-0027). Empty copies the Proxmox host's."
+}
+
+variable "technitium_dns_servers" {
+  type        = list(string)
+  default     = []
+  nullable    = false
+  description = "Nameservers of Technitium's own LXC: Technitium, then its forwarders. Empty copies the Proxmox host's."
 }
 
 variable "clone_vm_id" {

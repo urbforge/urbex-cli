@@ -295,7 +295,11 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 	}
 	ansibleDir := filepath.Join(opts.GitOpsRepoPath, "ansible", "projects", o.Manifest.Project, opts.Env)
 	quickTunnel := o.Config.Cloudflare.QuickTunnel && !o.Config.Cloudflare.Enabled()
-	if err := writeInventory(opts.GitOpsRepoPath, ansibleDir, o.Manifest.Project, opts.Env, o.Manifest.Services, allocations, ep, o.Manifest.ShipsLogs(), quickTunnel); err != nil {
+	nameservers, err := o.nameservers()
+	if err != nil {
+		return err
+	}
+	if err := writeInventory(opts.GitOpsRepoPath, ansibleDir, o.Manifest.Project, opts.Env, o.Manifest.Services, allocations, ep, nameservers, o.Manifest.ShipsLogs(), quickTunnel); err != nil {
 		return fmt.Errorf("writing ansible inventory: %w", err)
 	}
 	o.Progress.Begin(PhaseConfigure)
@@ -1351,8 +1355,8 @@ func (o *Orchestrator) prepare(ctx context.Context, opts Options) (string, error
 
 // Hostname is the LXC hostname for one service in one environment, e.g.
 // ("my-app", "api", "staging") -> "my-app-api-staging".
-// nameservers are the project LXCs' nameservers: Technitium, then its
-// forwarders (ADR-0027).
+// nameservers are the project LXCs' nameservers: Technitium only
+// (ADR-0027, urbforge/urbex-cli#182).
 func (o *Orchestrator) nameservers() ([]string, error) {
 	ep, err := bootstrap.EndpointsFor(o.Config)
 	if err != nil {

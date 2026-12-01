@@ -65,7 +65,9 @@ type inventoryRoot struct {
 // port, when quickTunnel is set: the quicktunnel role needs it to reach
 // the app Komodo deploys later, on the same LXC. The onboarding key is
 // not an inventory var: the role reads it from the environment.
-func writeInventory(repoPath, ansibleDir, project, env string, services []manifest.Service, allocations map[string]allocation.Entry, ep bootstrap.Endpoints, shipLogs, quickTunnel bool) error {
+// nameservers are the machines' (the orchestrator's nameservers): the
+// common role writes them to an LXC's /etc/resolv.conf.
+func writeInventory(repoPath, ansibleDir, project, env string, services []manifest.Service, allocations map[string]allocation.Entry, ep bootstrap.Endpoints, nameservers []string, shipLogs, quickTunnel bool) error {
 	if err := knownhosts.Ensure(repoPath); err != nil {
 		return err
 	}
@@ -91,6 +93,10 @@ func writeInventory(repoPath, ansibleDir, project, env string, services []manife
 				"prometheus_write_url": ep.PrometheusWriteURL,
 				// A project's service, as opposed to the platform's.
 				"urbex_kind": "app",
+				// Written to /etc/resolv.conf by the common role: Proxmox
+				// applies a change of a running LXC's nameservers only at
+				// its next start (urbforge/urbex-cli#182).
+				"urbex_nameservers": strings.Join(nameservers, ","),
 			},
 			Hosts: map[string]hostVars{},
 		},

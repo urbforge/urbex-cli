@@ -72,7 +72,7 @@ module "technitium" {
   pool_id          = var.pool_id
   keyctl           = var.keyctl
   network_bridge   = var.network_bridge
-  dns_servers      = var.dns_servers
+  dns_servers      = var.technitium_dns_servers
   startup_order    = 1
   startup_up_delay = 10
 }

@@ -37,8 +37,10 @@ func Phases(cfg *platform.Config) []progress.PhaseSpec {
 		{ID: PhasePrepare, Title: "Check Proxmox, write the GitOps repo's files", Estimate: 5 * time.Second},
 		{ID: PhaseTemplate, Title: "Build the LXC template", Estimate: 190 * time.Second},
 		{ID: PhaseLXCs, Title: "Create the LXCs (Terraform)", Estimate: 50 * time.Second},
-		{ID: PhaseCommon, Title: "Configure every LXC (Ansible)", Estimate: 20 * time.Second, Play: "Configure all urbex base-service containers"},
+		// Technitium first: the other LXCs resolve through it only
+		// (urbforge/urbex-cli#182).
 		{ID: PhaseTechnitium, Title: "Install Technitium (DNS)", Estimate: 25 * time.Second, Play: "Deploy Technitium DNS"},
+		{ID: PhaseCommon, Title: "Configure the other LXCs (Ansible)", Estimate: 20 * time.Second, Play: "Configure all urbex base-service containers"},
 		{ID: PhaseBase, Title: "Install Forgejo and Komodo, pull the other images", Estimate: 290 * time.Second, Play: "Deploy the other base services in parallel"},
 		{ID: PhaseAgents, Title: "Prepare the telemetry agents", Estimate: 20 * time.Second, Play: "Send every base service's logs and resource metrics to the observability stack"},
 		{ID: PhaseDNS, Title: "Configure the internal DNS", Estimate: 10 * time.Second},

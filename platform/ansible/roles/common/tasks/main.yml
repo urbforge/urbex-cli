@@ -3,6 +3,38 @@
 # per docs/decisions/0003-terraform-ansible-provisioning.md in
 # urbforge/urbex.
 
+# The nameservers urbex gave the machine (urbex_nameservers, from the
+# inventory): Technitium only, or its forwarders on Technitium's own LXC
+# (ADR-0027). Proxmox writes them to /etc/resolv.conf when an LXC starts,
+# and applies a change of a running LXC's only at its next start: written
+# here too, an existing LXC switches now (urbforge/urbex-cli#182). The
+# other lines (search) are kept. Not where resolv.conf is a link (a VM's,
+# managed by its own resolver).
+- name: Check /etc/resolv.conf
+  stat:
+    path: /etc/resolv.conf
+  register: resolv_conf_stat
+  when: urbex_nameservers | default('') | length > 0
+
+- name: Read /etc/resolv.conf
+  slurp:
+    src: /etc/resolv.conf
+  register: resolv_conf
+  when: urbex_nameservers | default('') | length > 0 and not resolv_conf_stat.stat.islnk | default(false)
+
+- name: Resolve through urbex's nameservers
+  copy:
+    dest: /etc/resolv.conf
+    content: "{{ (resolv_kept + resolv_servers) | join('\n') }}\n"
+    mode: "0644"
+    # A bind-mounted resolv.conf (a container's, in the e2e suite) can't
+    # be replaced, only written over.
+    unsafe_writes: true
+  vars:
+    resolv_kept: "{{ (resolv_conf.content | b64decode).splitlines() | reject('match', '^\\s*nameserver\\s') | list }}"
+    resolv_servers: "{{ urbex_nameservers.split(',') | map('regex_replace', '^', 'nameserver ') | list }}"
+  when: resolv_conf is not skipped and resolv_conf.content is defined
+
 # An LXC cloned from urbex's prepared template (redemptor#18) has Docker
 # already: then nothing is downloaded or installed here. One created from
 # the plain Debian template gets it all.

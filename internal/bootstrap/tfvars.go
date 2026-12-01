@@ -26,7 +26,10 @@ type tfVars struct {
 	Keyctl          bool              `json:"keyctl"`
 	NetworkBridge   string            `json:"network_bridge"`
 	DNSServers      []string          `json:"dns_servers"`
-	CloneVMID       int               `json:"clone_vm_id"`
+	// TechnitiumDNSServers are Technitium's own LXC's: itself, then the
+	// forwarders for the time before it runs.
+	TechnitiumDNSServers []string `json:"technitium_dns_servers"`
+	CloneVMID            int      `json:"clone_vm_id"`
 }
 
 // writeTFVars renders terraform.auto.tfvars.json into the base Terraform
@@ -34,21 +37,22 @@ type tfVars struct {
 // cloneVMID is urbex's LXC template to clone new LXCs from, or 0.
 func writeTFVars(tfBaseDir string, cfg *platform.Config, serviceIPs map[string]string, prefixLen, cloneVMID int) error {
 	vars := tfVars{
-		ProxmoxAPIURL:   cfg.Proxmox.APIURL,
-		ProxmoxInsecure: cfg.Proxmox.Insecure,
-		NodeName:        cfg.Proxmox.Node,
-		StoragePool:     cfg.Proxmox.StoragePool,
-		TemplateFileID:  cfg.Proxmox.LXCTemplate,
-		SSHPublicKey:    cfg.Proxmox.SSHPublicKey,
-		VMIDBase:        cfg.Proxmox.VMIDBase,
-		Gateway:         cfg.Proxmox.Network.Gateway,
-		IPPrefixLength:  prefixLen,
-		PoolID:          cfg.Proxmox.Pool,
-		Keyctl:          cfg.Proxmox.KeyctlEnabled(),
-		NetworkBridge:   cfg.Proxmox.Network.Bridge,
-		DNSServers:      cfg.LXCNameservers(serviceIPs[Hostname("technitium")]),
-		BaseServiceIPs:  serviceIPs,
-		CloneVMID:       cloneVMID,
+		ProxmoxAPIURL:        cfg.Proxmox.APIURL,
+		ProxmoxInsecure:      cfg.Proxmox.Insecure,
+		NodeName:             cfg.Proxmox.Node,
+		StoragePool:          cfg.Proxmox.StoragePool,
+		TemplateFileID:       cfg.Proxmox.LXCTemplate,
+		SSHPublicKey:         cfg.Proxmox.SSHPublicKey,
+		VMIDBase:             cfg.Proxmox.VMIDBase,
+		Gateway:              cfg.Proxmox.Network.Gateway,
+		IPPrefixLength:       prefixLen,
+		PoolID:               cfg.Proxmox.Pool,
+		Keyctl:               cfg.Proxmox.KeyctlEnabled(),
+		NetworkBridge:        cfg.Proxmox.Network.Bridge,
+		DNSServers:           cfg.LXCNameservers(serviceIPs[Hostname("technitium")]),
+		TechnitiumDNSServers: cfg.TechnitiumNameservers(serviceIPs[Hostname("technitium")]),
+		BaseServiceIPs:       serviceIPs,
+		CloneVMID:            cloneVMID,
 	}
 
 	data, err := json.MarshalIndent(vars, "", "  ")

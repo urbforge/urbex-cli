@@ -283,7 +283,7 @@ func (o *Orchestrator) newTemplate(ctx context.Context, p TemplateProxmox, gitop
 		Storage: cfg.Proxmox.StoragePool, DiskGB: 4, Pool: cfg.Proxmox.Pool,
 		Bridge: cfg.Proxmox.Network.Bridge, IPCIDR: fmt.Sprintf("%s/%d", ip, prefix), Gateway: cfg.Proxmox.Network.Gateway,
 		// The forwarders: the platform's DNS may not exist yet.
-		Nameservers: cfg.Proxmox.Network.DNSServers, SSHPublicKey: cfg.Proxmox.SSHPublicKey, Keyctl: cfg.Proxmox.KeyctlEnabled(),
+		Nameservers: cfg.DNSForwarders(), SSHPublicKey: cfg.Proxmox.SSHPublicKey, Keyctl: cfg.Proxmox.KeyctlEnabled(),
 	}
 	if err := p.CreateContainer(ctx, node, spec); err != nil {
 		return 0, err
