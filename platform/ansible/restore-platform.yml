@@ -1,0 +1,321 @@
+---
+# Run by urbex restore platform (ADR-0036 point 7 in urbforge/urbex,
+# urbforge/urbex-cli#122): the forge's, Komodo's and Keycloak's data back
+# from the file layer of the backups, into the running platform. Never on
+# its own: urbex runs it twice.
+#
+#  1. With restore_list (a file on this machine) and restore_list_host:
+#     lists the platform's restic snapshots into that file, and nothing
+#     else. urbex picks the snapshots of one backup run from it.
+#  2. With restore_snapshots ({service: snapshot id}, for gitea, komodo
+#     and/or keycloak): stops Komodo Core - so that nothing redeploys
+#     meanwhile - restores each service, then starts Core again, also
+#     when a restore failed.
+#
+# restic runs in a throwaway container of the image the backup Stacks use
+# (restic_image), on the service's LXC, next to its data. The repository,
+# its password and the bucket's key come from urbex's environment
+# (URBEX_BACKUP_*), never from a command line or a file; a share target
+# is bound into these LXCs at restic_share, mounted at /repo.
+
+- name: List the platform's snapshots
+  hosts: "{{ restore_list_host | default('restore_nothing') }}"
+  become: true
+  gather_facts: false
+  vars: &restic_vars
+    restic_env:
+      RESTIC_REPOSITORY: "{{ lookup('env', 'URBEX_BACKUP_REPOSITORY') }}"
+      RESTIC_PASSWORD: "{{ lookup('env', 'URBEX_BACKUP_PASSWORD') }}"
+      AWS_ACCESS_KEY_ID: "{{ lookup('env', 'URBEX_BACKUP_S3_ACCESS_KEY_ID') }}"
+      AWS_SECRET_ACCESS_KEY: "{{ lookup('env', 'URBEX_BACKUP_S3_SECRET_ACCESS_KEY') }}"
+    restic_run: >-
+      docker run --rm --network host
+      -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY
+      {{ ('-v ' ~ restic_share ~ ':/repo') if restic_share | default('') else '' }}
+    restore_dir: /var/lib/urbex-restore
+  tasks:
+    - name: List the snapshots
+      block:
+        - name: restic snapshots
+          command: "{{ restic_run }} {{ restic_image }} --no-cache snapshots --json --tag platform"
+          environment: "{{ restic_env }}"
+          register: snapshots
+          changed_when: false
+          no_log: true
+      rescue:
+        - name: Say why the snapshots couldn't be listed
+          fail:
+            msg: "restic snapshots failed: {{ snapshots.stderr | default('') }}"
+    - name: Write them for urbex
+      copy:
+        content: "{{ snapshots.stdout }}"
+        dest: "{{ restore_list }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+- name: Stop Komodo Core while the platform is restored
+  hosts: "{{ 'urbex_komodo' if restore_snapshots is defined else 'restore_nothing' }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: docker compose stop core
+      command: docker compose --env-file compose.env stop core
+      args:
+        chdir: /opt/urbex
+
+# The forge: its volume as it was, then its database from the consistent
+# copy the backup took first (the live SQLite file may have been caught
+# mid-write).
+- name: Restore the forge
+  hosts: "{{ 'urbex_gitea' if (restore_snapshots | default({})).gitea is defined else 'restore_nothing' }}"
+  become: true
+  gather_facts: false
+  vars: *restic_vars
+  tasks:
+    - name: Restore Forgejo's data
+      block:
+        - name: Stop Forgejo
+          command: docker compose stop gitea
+          args:
+            chdir: /opt/urbex
+        - name: restic restore of /data/gitea into Forgejo's volume
+          block:
+            - name: restic restore
+              command: >-
+                {{ restic_run }} -v urbex_gitea-data:/data/gitea {{ restic_image }} --no-cache
+                restore {{ restore_snapshots.gitea }}:/data/gitea --target /data/gitea --delete --overwrite always
+              environment: "{{ restic_env }}"
+              register: restored
+              no_log: true
+          rescue:
+            - name: Say why the restore failed
+              fail:
+                msg: "restic restore failed: {{ restored.stderr | default('') }}"
+        - name: Put the database's consistent copy in place
+          command: >-
+            docker run --rm -v urbex_gitea-data:/data --entrypoint /bin/sh {{ restic_image }} -c
+            'set -e; test -s /data/urbex-dumps/gitea.db; cp /data/urbex-dumps/gitea.db /data/gitea/gitea.db;
+            rm -f /data/gitea/gitea.db-wal /data/gitea/gitea.db-shm /data/gitea/gitea.db-journal;
+            chown 1000:1000 /data/gitea/gitea.db'
+      rescue:
+        - name: Remember the failure
+          set_fact:
+            restore_failed: "the forge: {{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default('failed')) }}"
+      always:
+        - name: Start Forgejo
+          command: docker compose start gitea
+          args:
+            chdir: /opt/urbex
+          ignore_errors: true
+        - name: Wait for Forgejo to answer
+          uri:
+            url: "http://localhost:3000/api/v1/version"
+            status_code: 200
+          register: gitea_version
+          until: gitea_version.status == 200
+          retries: 100
+          delay: 3
+          ignore_errors: true
+        - name: Remember that Forgejo didn't come back
+          set_fact:
+            restore_failed: "{{ restore_failed | default('the forge') }} - and Forgejo doesn't answer after the restore"
+          when: gitea_version is failed
+
+# Keycloak: its database recreated from the backup's pg_dump, with
+# Keycloak stopped.
+- name: Restore Keycloak
+  hosts: "{{ 'urbex_keycloak' if (restore_snapshots | default({})).keycloak is defined else 'restore_nothing' }}"
+  become: true
+  gather_facts: false
+  vars: *restic_vars
+  tasks:
+    - name: Restore Keycloak's database
+      vars:
+        postgres: "{{ containers.results[0].stdout }}"
+        keycloak: "{{ containers.results[1].stdout }}"
+      block:
+        - name: Find Keycloak's containers (the Stack urbex-keycloak)
+          command: >-
+            docker ps -aq --filter label=com.docker.compose.project=urbex
+            --filter label=com.docker.compose.service={{ item }}
+          loop: [postgres, keycloak]
+          register: containers
+          changed_when: false
+          failed_when: containers.stdout_lines | length != 1
+        - name: Stop Keycloak
+          command: docker stop {{ keycloak }}
+        - name: Make the restore folder
+          file:
+            path: "{{ restore_dir }}"
+            state: directory
+            mode: "0700"
+        - name: restic dump of Keycloak's pg_dump
+          block:
+            - name: restic dump
+              shell: >-
+                {{ restic_run }} {{ restic_image }} --no-cache
+                dump {{ restore_snapshots.keycloak }} /data/keycloak/keycloak.dump > {{ restore_dir }}/keycloak.dump
+              environment: "{{ restic_env }}"
+              register: dumped
+              no_log: true
+          rescue:
+            - name: Say why the dump couldn't be read
+              fail:
+                msg: "restic dump failed: {{ dumped.stderr | default('') }}"
+        - name: Recreate Keycloak's database from it
+          shell: >-
+            docker exec -i {{ postgres }} sh -c 'set -e;
+            dropdb --force --if-exists -U "$POSTGRES_USER" "$POSTGRES_DB";
+            createdb -U "$POSTGRES_USER" -O "$POSTGRES_USER" "$POSTGRES_DB";
+            pg_restore --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+            < {{ restore_dir }}/keycloak.dump
+      rescue:
+        - name: Remember the failure
+          set_fact:
+            restore_failed: "Keycloak: {{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default('failed')) }}"
+      always:
+        - name: Remove the dump
+          file:
+            path: "{{ restore_dir }}/keycloak.dump"
+            state: absent
+        - name: Start Keycloak
+          command: docker start {{ containers.results[1].stdout }}
+          when: containers.results is defined and containers.results | length == 2 and containers.results[1].stdout_lines | length == 1
+          ignore_errors: true
+        - name: Wait for Keycloak to answer
+          uri:
+            url: "http://localhost:8080/"
+            status_code: [200, 302]
+            follow_redirects: none
+          register: keycloak_up
+          until: keycloak_up.status in [200, 302]
+          retries: 200
+          delay: 3
+          ignore_errors: true
+        - name: Remember that Keycloak didn't come back
+          set_fact:
+            restore_failed: "{{ restore_failed | default('Keycloak') }} - and Keycloak doesn't answer after the restore"
+          when: keycloak_up is failed
+
+# Komodo: its database from its own backup (BackupCoreDatabase, the
+# newest folder in the snapshot), with Komodo's CLI and Core stopped;
+# then Core starts again, whatever happened before.
+- name: Restore Komodo, then start Core
+  hosts: "{{ 'urbex_komodo' if restore_snapshots is defined else 'restore_nothing' }}"
+  become: true
+  gather_facts: false
+  vars:
+    <<: *restic_vars
+    # Komodo's CLI in Core's image, on Core's database, with the
+    # snapshot's database backups at /restore.
+    km: >-
+      docker compose --env-file compose.env run --rm --no-deps
+      -v {{ restore_dir }}/komodo:/restore --entrypoint /bin/sh core -c
+      'KOMODO_CLI_DATABASE_TARGET_ADDRESS="$KOMODO_DATABASE_ADDRESS"
+      KOMODO_CLI_DATABASE_TARGET_USERNAME="$KOMODO_DATABASE_USERNAME"
+      KOMODO_CLI_DATABASE_TARGET_PASSWORD="$KOMODO_DATABASE_PASSWORD"
+      exec km "$@"' km
+  tasks:
+    - name: Restore Komodo's database
+      when: restore_snapshots.komodo is defined
+      block:
+        - name: Make the restore folder
+          file:
+            path: "{{ restore_dir }}/komodo"
+            state: directory
+            mode: "0700"
+        - name: restic restore of Komodo's database backups
+          block:
+            - name: restic restore
+              command: >-
+                {{ restic_run }} -v {{ restore_dir }}/komodo:/restore {{ restic_image }} --no-cache
+                restore {{ restore_snapshots.komodo }}:/data/komodo --target /restore
+              environment: "{{ restic_env }}"
+              register: restored
+              no_log: true
+          rescue:
+            - name: Say why the restore failed
+              fail:
+                msg: "restic restore failed: {{ restored.stderr | default('') }}"
+        # Its folders are named by date (2026-11-29_06-10-41); Stats.gz
+        # beside them isn't one.
+        - name: Find the newest database backup in it
+          shell: find {{ restore_dir }}/komodo -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n 1
+          register: newest
+          changed_when: false
+          failed_when: newest.stdout == ""
+        # km restores into its "target" database, configured apart from
+        # Core's (KOMODO_CLI_DATABASE_TARGET_*): Core's own, here. It adds
+        # the backup's documents to what is there, so the database is
+        # dropped first - after a copy of it as it is now, in Komodo's own
+        # backups folder, put back if the restore fails.
+        - name: km database backup of Komodo as it is now
+          command: >-
+            {{ km }} database backup --yes
+          args:
+            chdir: /opt/urbex
+          register: before
+        - name: Find that copy
+          shell: find /etc/komodo/backups -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n 1
+          register: before_folder
+          changed_when: false
+          failed_when: before_folder.stdout == ""
+        - name: Restore the backup's database
+          block:
+            - name: Drop Komodo's database
+              command: >-
+                docker compose --env-file compose.env exec -T postgres
+                sh -c 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'
+              args:
+                chdir: /opt/urbex
+                stdin: "select documentdb_api.drop_database('komodo');"
+              register: dropped
+            - name: km database restore
+              command: >-
+                {{ km }} database restore --backups-folder /restore --restore-folder {{ newest.stdout }} --yes
+              args:
+                chdir: /opt/urbex
+          rescue:
+            - name: Put Komodo's database back as it was before
+              when: dropped is changed
+              shell: >-
+                docker compose --env-file compose.env exec -T postgres
+                sh -c 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'
+                <<< "select documentdb_api.drop_database('komodo');" &&
+                {{ km }} database restore --backups-folder /backups --restore-folder {{ before_folder.stdout }} --yes
+              args:
+                chdir: /opt/urbex
+                executable: /bin/bash
+              ignore_errors: true
+            - name: Fail with the restore's error
+              fail:
+                msg: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('failed')) | regex_replace('\\s+', ' ') | truncate(600) }} (Komodo's database is back as it was before)"
+      rescue:
+        - name: Remember the failure
+          set_fact:
+            restore_failed: "Komodo: {{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default('failed')) }}"
+      always:
+        - name: Remove the restore folder
+          file:
+            path: "{{ restore_dir }}/komodo"
+            state: absent
+    - name: docker compose start core
+      command: docker compose --env-file compose.env start core
+      args:
+        chdir: /opt/urbex
+    - name: Wait for Komodo Core to answer
+      uri:
+        url: "http://localhost:9120/"
+        status_code: 200
+      register: komodo_core
+      until: komodo_core.status == 200
+      retries: 100
+      delay: 3
+    - name: Fail if a service wasn't restored
+      vars:
+        failures: >-
+          {{ groups['all'] | map('extract', hostvars, 'restore_failed') | select('defined') | list }}
+      fail:
+        msg: "not restored - {{ failures | join('; ') }}"
+      when: failures | length > 0
