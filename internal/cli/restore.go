@@ -16,16 +16,28 @@ import (
 	"github.com/urbforge/urbex-cli/internal/provision"
 	"github.com/urbforge/urbex-cli/internal/proxmoxapi"
 	"github.com/urbforge/urbex-cli/internal/restore"
+	"github.com/urbforge/urbex-cli/internal/runner"
 )
 
 func newRestoreCmd() *cobra.Command {
-	var manifestPath, gitopsRepoPath, machine, from, at, storage string
+	var manifestPath, gitopsRepoPath, machine, from, at, storage, only string
 	var yes bool
 
 	cmd := &cobra.Command{
-		Use:   "restore <env|platform> --machine <name> --from proxmox",
-		Short: "Restore a whole machine from its Proxmox backup",
-		Long: `Restores one machine of the platform or of an environment of this project
+		Use:   "restore platform | restore <env|platform> --machine <name> --from proxmox",
+		Short: "Restore the platform's data, or a whole machine from its Proxmox backup",
+		Long: `urbex restore platform puts the forge's, Komodo's and Keycloak's data back
+from the file layer of the backups (backups.files in urbex.platform.yaml),
+into the running platform: the snapshots of the newest backup run, or the
+newest at or before --at, that has each of them - so that they agree with
+each other. --only restores some of them. Komodo Core is stopped
+meanwhile; each service is stopped, its data replaced, and started again.
+Whatever changed since the backup is lost, in the forge the GitOps repo's
+newer commits too: run 'urbex bootstrap' afterwards to push them back from
+the working copy.
+
+urbex restore <env|platform> --machine <name> --from proxmox restores one
+machine of the platform or of an environment of this project
 from the Proxmox layer of the backups (backups.proxmox in
 urbex.platform.yaml): its newest backup on backups.proxmox.storage, or the
 newest at or before --at, restored onto the same VMID. The machine is
@@ -43,8 +55,17 @@ Without --yes it only says which backup it would restore.
 See docs/reference/cli.md in urbforge/urbex.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if args[0] == "platform" && machine == "" && (from == "" || from == "files") {
+				return restorePlatformData(cmd, gitopsRepoPath, at, only, yes)
+			}
+			if only != "" {
+				return fmt.Errorf("--only is for 'urbex restore platform', the file layer")
+			}
 			if from != "proxmox" {
-				return fmt.Errorf("--from %q: only proxmox is supported for now (the file layer comes with its own restore)", from)
+				if machine == "" {
+					return fmt.Errorf("--machine is required with --from %q; 'urbex restore platform' alone restores the platform's data from the file layer", from)
+				}
+				return fmt.Errorf("--from %q: a whole machine comes back from proxmox only", from)
 			}
 			if machine == "" {
 				return fmt.Errorf("--machine is required: which machine to restore")
@@ -91,10 +112,11 @@ See docs/reference/cli.md in urbforge/urbex.`,
 	}
 
 	cmd.Flags().StringVar(&machine, "machine", "", "the machine to restore: a platform service, or an application (or its group) of urbex.yaml")
-	cmd.Flags().StringVar(&from, "from", "", "the backups' layer: proxmox")
+	cmd.Flags().StringVar(&from, "from", "", "the backups' layer: proxmox (a whole machine), or files (the platform's data, the default for 'restore platform')")
 	cmd.Flags().StringVar(&at, "at", "", "restore the newest backup at or before this time (\"2026-11-25 06:00\", local time, or a date); default the newest")
+	cmd.Flags().StringVar(&only, "only", "", "restore platform: only these services, comma-separated (gitea, komodo, keycloak)")
 	cmd.Flags().StringVar(&storage, "storage", "", "the Proxmox storage holding the backups (default backups.proxmox.storage)")
-	cmd.Flags().BoolVar(&yes, "yes", false, "confirm: replace the machine with its backup")
+	cmd.Flags().BoolVar(&yes, "yes", false, "confirm: replace the data or the machine with the backup's")
 	cmd.Flags().StringVar(&manifestPath, "file", "urbex.yaml", "path to the app manifest (for an environment)")
 	cmd.Flags().StringVar(&gitopsRepoPath, "gitops-repo", "", "local working directory of the GitOps repo (or set URBEX_GITOPS_REPO)")
 	return cmd
@@ -132,4 +154,56 @@ func restoreHostname(target, machine, manifestPath string, cfg *platform.Config)
 		}
 	}
 	return "", fmt.Errorf("%s has no machine %q in %s: one of %s", m.Project, machine, target, strings.Join(names, ", "))
+}
+
+// restorePlatformData is urbex restore platform: the platform's data from
+// the file layer.
+func restorePlatformData(cmd *cobra.Command, gitopsRepoPath, at, only string, yes bool) error {
+	services, err := restore.ParseOnly(only)
+	if err != nil {
+		return err
+	}
+	when, err := restore.ParseAt(at, time.Local)
+	if err != nil {
+		return err
+	}
+	repoPath, err := resolveGitOpsRepoPath(gitopsRepoPath)
+	if err != nil {
+		return err
+	}
+	cfg, err := platform.LoadFile(filepath.Join(repoPath, "urbex.platform.yaml"))
+	if err != nil {
+		return fmt.Errorf("loading platform config: %w", err)
+	}
+	f := cfg.Backups.Files
+	if !f.Enabled() {
+		return fmt.Errorf("no file layer: backups.files.target isn't set in urbex.platform.yaml, so there is nothing to restore the platform's data from (a whole machine: --machine <name> --from proxmox)")
+	}
+	creds, err := credentials.Load()
+	if err != nil {
+		return fmt.Errorf("loading credentials: %w", err)
+	}
+	if creds.BackupPassword == "" {
+		return fmt.Errorf("the credentials have no backupPassword: without it the backups can't be read - store the one you kept with 'urbex-op set backupPassword'")
+	}
+	if f.S3() && (creds.BackupS3AccessKeyID == "" || creds.BackupS3SecretAccessKey == "") {
+		return bootstrap.ErrNoBackupS3Key
+	}
+	ansibleDir, err := bootstrap.PrepareAnsible(cfg, repoPath)
+	if err != nil {
+		return err
+	}
+	env := append(creds.Env("URBEX_BACKUP_PASSWORD", "URBEX_BACKUP_S3_ACCESS_KEY_ID", "URBEX_BACKUP_S3_SECRET_ACCESS_KEY"),
+		"URBEX_BACKUP_REPOSITORY="+bootstrap.BackupRepository(cfg))
+	return restore.Platform(cmd.Context(), runner.ExecRunner{Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr()}, cmd.OutOrStdout(), restore.PlatformOptions{
+		Services:       services,
+		At:             when,
+		Yes:            yes,
+		Hostname:       bootstrap.Hostname,
+		AnsibleDir:     ansibleDir,
+		Env:            env,
+		ResticImage:    bootstrap.ResticImage,
+		Share:          bootstrap.BackupShareHostPath(cfg),
+		GitOpsRepoPath: repoPath,
+	})
 }

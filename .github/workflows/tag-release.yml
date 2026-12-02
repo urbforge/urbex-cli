@@ -1,0 +1,79 @@
+# The release tags (urbforge/urbex-cli#157): when urbex-cli's release pull
+# request (docs/release-vX.Y.Z, opened by prepare-release) is merged, it
+# tags vX.Y.Z on the merge commits of urbex-cli's and urbex's release pull
+# requests - together, and only if Teg approved both on their last commit
+# (tools/release/tag.py). The tags start the release workflows of both
+# repositories. A tag that exists already is never moved.
+#
+# Merge urbex's release pull request first, then urbex-cli's: this runs on
+# urbex-cli's merge. If urbex's is merged second, nothing is tagged and
+# the run says so: then run it by hand with the version (Actions ->
+# tag-release -> Run workflow, or 'gh workflow run tag-release -R
+# urbforge/urbex-cli -f version=X.Y.Z'). Running it again is harmless.
+#
+# It acts as the urbforge release GitHub App, as prepare-release does: a
+# tag pushed with GITHUB_TOKEN starts no workflows, and GITHUB_TOKEN can't
+# write to urbex (docs/release-app.md).
+name: tag-release
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to tag, X.Y.Z or X.Y.Z-rc.N (no v)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: >-
+      github.repository == 'urbforge/urbex-cli' && (
+        github.event_name == 'workflow_dispatch' || (
+          github.event.pull_request.merged &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          startsWith(github.event.pull_request.head.ref, 'docs/release-v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The version
+        id: version
+        env:
+          INPUT: ${{ inputs.version }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          version=${INPUT:-${HEAD_REF#docs/release-v}}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::$version is not a release version X.Y.Z or X.Y.Z-rc.N"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      # tag.py as main has it: on a merged pull request's event the
+      # workflow's ref is the pull request's, which may be gone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: urbforge
+          repositories: urbex-cli,urbex
+          permission-contents: write
+          permission-pull-requests: read
+      - name: Tag both repositories
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          APPROVER: Teg79
+        run: |
+          set -o pipefail
+          python3 tools/release/tag.py "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"

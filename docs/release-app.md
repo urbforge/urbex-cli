@@ -1,13 +1,13 @@
 # The release GitHub App
 
 The release automation acts as a GitHub App of the `urbforge`
-organization. Today that is `prepare-release`, which opens the release
-pull requests (urbforge/urbex-cli#156). Next is the tag on merge
-(urbforge/urbex-cli#157). It can't use the workflow's own
+organization: `prepare-release`, which opens the release pull requests
+(urbforge/urbex-cli#156), and `tag-release`, which tags them once they
+are merged (urbforge/urbex-cli#157). They can't use the workflow's own
 `GITHUB_TOKEN`:
 
-- `GITHUB_TOKEN` may write only to its own repository, and
-  `prepare-release` also pushes to `urbforge/urbex`;
+- `GITHUB_TOKEN` may write only to its own repository, and both also
+  write to `urbforge/urbex`;
 - pull requests and tags made with `GITHUB_TOKEN` start no workflows, so
   CI wouldn't check the release pull requests and a tag wouldn't start
   the release.
@@ -71,4 +71,40 @@ branch:
 
 ```sh
 DOCS_DIR=../urbex tools/release/prepare.sh 0.3.0
+```
+
+## Tag the release
+
+Review both release pull requests, approve them **as Teg** on their last
+commit, and merge **urbex's first, then urbex-cli's**. On urbex-cli's
+merge, `tag-release` checks both (`tools/release/tag.py`):
+
+- both release pull requests (`docs/release-vX.Y.Z`) are merged;
+- Teg's last review of each is an approval of its last commit: an
+  approval by someone else, of an older commit, or followed by Teg's
+  change request doesn't tag;
+- `vX.Y.Z` doesn't exist yet, or is on that merge commit already. A tag
+  is never moved.
+
+Then it tags both merge commits `vX.Y.Z`, urbex-cli's first, and the
+tags start the release workflows of both repositories. If a check fails,
+nothing is tagged in either, and the run's summary says why.
+
+The two are tagged together because urbex's release links to the CLI's
+release of the same tag, and its docs install that version: one without
+the other is a broken pair.
+
+If urbex's release pull request is merged after urbex-cli's, the run on
+urbex-cli's merge finds it unmerged and tags nothing. Run it by hand
+once both are merged (again any time: a tag already in place is left
+as it is):
+
+```sh
+gh workflow run tag-release -R urbforge/urbex-cli -f version=0.3.0
+```
+
+To see what it would do, without tagging:
+
+```sh
+tools/release/tag.py 0.3.0 --dry-run
 ```

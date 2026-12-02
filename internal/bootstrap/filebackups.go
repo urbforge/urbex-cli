@@ -57,14 +57,7 @@ var ErrNoBackupS3Key = fmt.Errorf("backups.files.target is a bucket but the cred
 
 // backupRepository is RESTIC_REPOSITORY: the bucket as configured, or the
 // folder of the share inside the backup Stacks' /repo.
-func (o *Orchestrator) backupRepository() string {
-	f := o.Config.Backups.Files
-	if f.S3() {
-		return f.Target
-	}
-	_, folder := f.Share()
-	return path.Join("/repo", folder)
-}
+func (o *Orchestrator) backupRepository() string { return BackupRepository(o.Config) }
 
 // fileBackupStacks are the backup Stacks, when the file layer is on.
 func (o *Orchestrator) fileBackupStacks() []PlatformStack {

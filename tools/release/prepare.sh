@@ -115,7 +115,7 @@ $guide_note
 - [ ] urbex-cli's and urbex's release pull requests agree
 - [ ] The release checklist's lab runs (a from-zero run and an upgrade on a test node), and the nightly e2e on main green
 
-Nothing is tagged by this pull request: the tags \`v$version\` follow its merge.
+Merge urbex's release pull request first, then urbex-cli's. When urbex-cli's is merged, the \`tag-release\` workflow tags \`v$version\` on both merge commits, if Teg approved both on their last commit; the tags publish the releases.
 EOF
 }
 docs_extra="- The docs install $version: \`scripts/bump-docs-version.sh $old $version\` (the places \`scripts/docs-version.conf\` lists).
