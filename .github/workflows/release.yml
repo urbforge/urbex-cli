@@ -1,4 +1,5 @@
-# The release: on a v* tag (pushed by Teg - a tag publishes), the tests,
+# The release: on a v* tag (tag-release pushes it when Teg's approved
+# release pull requests are merged - a tag publishes), the tests,
 # then GoReleaser (.goreleaser.yaml) builds the binaries and archives and
 # drafts the GitHub release; the operator image is built from those
 # binaries and pushed to ghcr.io/urbforge/urbex-op, urbex-op is attached

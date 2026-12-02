@@ -38,6 +38,7 @@ run = [
   "bash tools/operator/test-urbex-op.sh",
   "bash tools/release/test-notes.sh",
   "python3 tools/release/test-changelog-draft.py",
+  "python3 tools/release/test-tag.py",
 ]
 
 [tasks.lint]
