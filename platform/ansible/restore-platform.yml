@@ -10,7 +10,8 @@
 #  2. With restore_snapshots ({service: snapshot id}, for gitea, komodo
 #     and/or keycloak): stops Komodo Core - so that nothing redeploys
 #     meanwhile - restores each service, then starts Core again, also
-#     when a restore failed.
+#     when a restore failed, and waits until Core knows the platform
+#     Stacks' state (URBEX_KOMODO_API_KEY/SECRET from urbex's environment).
 #
 # restic runs in a throwaway container of the image the backup Stacks use
 # (restic_image), on the service's LXC, next to its data. The repository,
@@ -312,6 +313,33 @@
       until: komodo_core.status == 200
       retries: 100
       delay: 3
+    # Until Core's first poll of the Periphery agents, every Stack's state
+    # is unknown (urbforge/urbex-cli#188): wait for the platform's Stacks
+    # (urbex-<service>) to have a real one, so that whoever looks next -
+    # the operator, bootstrap, a test - sees how they are. no_log: the
+    # request carries the API key.
+    - name: Wait for Komodo to know the platform Stacks' state
+      vars:
+        platform_stacks: >-
+          {{ groups['all'] | map('extract', hostvars, 'urbex_service') | select('defined')
+             | map('regex_replace', '^', 'urbex-') | unique | list }}
+      uri:
+        url: "http://localhost:9120/read/ListStacks"
+        method: POST
+        body_format: json
+        body: {}
+        headers:
+          x-api-key: "{{ lookup('env', 'URBEX_KOMODO_API_KEY') }}"
+          x-api-secret: "{{ lookup('env', 'URBEX_KOMODO_API_SECRET') }}"
+      register: komodo_stacks
+      until: >-
+        komodo_stacks.status == 200 and
+        (komodo_stacks.json | selectattr('name', 'in', platform_stacks)
+         | map(attribute='info.state') | select('equalto', 'unknown') | list | length) == 0
+      retries: 60
+      delay: 5
+      failed_when: false
+      no_log: true
     - name: Fail if a service wasn't restored
       vars:
         failures: >-
@@ -319,3 +347,18 @@
       fail:
         msg: "not restored - {{ failures | join('; ') }}"
       when: failures | length > 0
+    - name: Fail if Komodo still doesn't know the platform Stacks' state
+      vars:
+        platform_stacks: >-
+          {{ groups['all'] | map('extract', hostvars, 'urbex_service') | select('defined')
+             | map('regex_replace', '^', 'urbex-') | unique | list }}
+        unknown: >-
+          {{ (komodo_stacks.json | default([])) | selectattr('name', 'in', platform_stacks)
+             | selectattr('info.state', 'equalto', 'unknown') | map(attribute='name') | list }}
+      fail:
+        msg: >-
+          {{ 'Komodo Core answers, but after 5 minutes it still shows these Stacks as unknown: ' ~ (unknown | join(', '))
+             ~ ' - is Periphery running on their machines? (docker ps on each LXC, then Komodo''s Servers page)'
+             if komodo_stacks.status | default(0) == 200 else
+             'Komodo Core answers, but listing its Stacks failed (HTTP ' ~ (komodo_stacks.status | default('none')) ~ '): check komodoApiKey/komodoApiSecret in the credentials' }}
+      when: komodo_stacks.status | default(0) != 200 or unknown | length > 0

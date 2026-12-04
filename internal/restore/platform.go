@@ -162,7 +162,7 @@ type PlatformOptions struct {
 	// AnsibleDir holds the playbook and the inventory.
 	AnsibleDir string
 	// Env reaches ansible-playbook: URBEX_BACKUP_REPOSITORY,
-	// URBEX_BACKUP_PASSWORD and the bucket's key.
+	// URBEX_BACKUP_PASSWORD, the bucket's key and Komodo's API key.
 	Env []string
 	// ResticImage is the image restic runs from on the LXCs.
 	ResticImage string

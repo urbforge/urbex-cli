@@ -1187,8 +1187,17 @@ step restore-platform "restore platform: the forge, Komodo and Keycloak back to 
   [ "$(keycloak_realm restore-kept)" = 200 ] || fail "Keycloak should have the realm of before the backup back"
   [ "$(keycloak_realm restore-gone)" = 404 ] || fail "Keycloak should not have the realm made after the backup"
   [ -z "$(komodo_variable URBEX_RESTORE_GONE)" ] || fail "Komodo should not have the variable made after the backup"
-  [ "$(komodo_stack_state urbex-gitea)" = running ] || fail "the forge Stack should run: $(komodo_stack_state urbex-gitea)"
-  [ "$(komodo_stack_state urbex-keycloak)" = running ] || fail "the Keycloak Stack should run: $(komodo_stack_state urbex-keycloak)"
+  # restore waits until Komodo knows the Stacks'"'"' state (#188); polled
+  # anyway, as the bootstrap step does, for a Stack still starting.
+  for svc in gitea keycloak; do
+    state=""
+    for _ in $(seq 1 12); do
+      state=$(komodo_stack_state urbex-$svc)
+      [ "$state" = running ] && break
+      sleep 5
+    done
+    [ "$state" = running ] || fail "the $svc Stack should run, is: ${state:-missing}"
+  done
   gitea_api GET /repos/urbex/gitops/contents/restore-newer.txt | grep -q "\"name\"" && fail "the GitOps repo on the forge should be as of the backup"
 
   # bootstrap pushes the working copy'"'"'s newer commits back.
