@@ -17,7 +17,13 @@
 //     Komodo's and Keycloak's data with restic, from the backup Stack next
 //     to each, into the platform's repository; then forgets the snapshots
 //     beyond backups.files.keep, prunes on Sundays and checks a sample on
-//     the 1st of the month.
+//     the 1st of the month;
+//  4. reads each machine's last backup in each layer - from the storage's
+//     list of backups, from restic's snapshots - and keeps them in the
+//     variable URBEX_BACKUP_STATE, for urbex status and doctor, and in
+//     METRICS_FILE, which the Komodo LXC's telemetry agent sends to
+//     Prometheus: Grafana alerts when one is older than 36 hours, or when
+//     the run failed (urbforge/urbex-cli#124).
 // A failed dump doesn't stop the backups: the machine is still saved,
 // with its last good dump. The run fails at the end, so Komodo shows it,
 // and sends a line per failure to Loki, where Grafana alerts on them.
@@ -31,6 +37,7 @@ const CONFIG: BackupConfig = JSON.parse(String.raw`[[URBEX_BACKUP_CONFIG]]`);
 const TOKEN = "[[URBEX_PROXMOX_BACKUP_TOKEN]]";
 const LOKI_PUSH_URL = "[[URBEX_LOKI_PUSH_URL]]";
 const LOKI_LABELS = { kind: "platform", service: "komodo", source: "urbex-backup" };
+const STATE_VARIABLE = "URBEX_BACKUP_STATE";
 const CALL_TIMEOUT_MS = 60_000;
 // A dump of a large database, a vzdump of many machines: long, but not
 // forever.
@@ -169,11 +176,11 @@ async function dumpDatabases(log: (line: string) => void): Promise<string[]> {
   return failures;
 }
 
-/** Backs up the pool's machines with vzdump; returns the failures. */
-async function backUpMachines(log: (line: string) => void): Promise<string[]> {
+/** Backs up the pool's machines with vzdump; returns the failures, and what it then sees on the storage. */
+async function backUpMachines(log: (line: string) => void): Promise<{ failures: string[]; seen: Seen }> {
   const resources: Resource[] = await pve("GET", "/cluster/resources?type=vm");
   const machines = selectMachines(resources, CONFIG);
-  if (machines.length === 0) return [`no machine of pool ${CONFIG.pool} on ${CONFIG.node} to back up: does the backup token have Pool.Audit and VM.Audit on the pool? Proxmox names a machine's pool only with Pool.Audit`];
+  if (machines.length === 0) return { seen: [], failures: [`no machine of pool ${CONFIG.pool} on ${CONFIG.node} to back up: does the backup token have Pool.Audit and VM.Audit on the pool? Proxmox names a machine's pool only with Pool.Audit`] };
   const storage = await pve("GET", `/nodes/${CONFIG.node}/storage/${encodeURIComponent(CONFIG.storage)}/status`);
   const failures: string[] = [];
   for (const run of runs(machines, CONFIG)) {
@@ -206,11 +213,22 @@ async function backUpMachines(log: (line: string) => void): Promise<string[]> {
     }
   }
   if (removed === 0) log(`retention ${pruneBackups(CONFIG.keep)}: nothing to remove`);
-  return failures;
+  // What the storage has now, machine by machine.
+  const seen: Seen = [];
+  for (const m of machines) {
+    const machine = m.name ?? String(m.vmid);
+    try {
+      seen.push({ machine, latest: proxmoxLatest(await pve("GET", backupsPath(CONFIG, m.vmid))) ?? null });
+    } catch (err) {
+      seen.push({ machine, latest: undefined });
+      failures.push(`${machine}: its backups on ${CONFIG.storage} not listed (${message(err)})`);
+    }
+  }
+  return { failures, seen };
 }
 
-/** The file layer: restic in each backup Stack, then the retention; returns the failures. */
-async function backUpFiles(files: FilesConfig, log: (line: string) => void): Promise<string[]> {
+/** The file layer: restic in each backup Stack, then the retention; returns the failures, and the snapshots it then sees. */
+async function backUpFiles(files: FilesConfig, log: (line: string) => void): Promise<{ failures: string[]; seen: Seen }> {
   const failures: string[] = [];
   let first: FileStack | undefined; // the first Stack that backed up
   for (const s of files.stacks) {
@@ -225,7 +243,26 @@ async function backUpFiles(files: FilesConfig, log: (line: string) => void): Pro
   }
   // The retention, once for the repository, from the first Stack that
   // backed up: no snapshot is forgotten on a day nothing was saved.
-  if (!first) return failures;
+  if (first) failures.push(...await resticMaintenance(files, first, log));
+  // Each machine's last snapshot, saved today or not.
+  const seen: Seen = [];
+  for (const s of files.stacks) {
+    try {
+      const { output, code } = await runIn({ stack: s.stack, service: "restic" }, resticLatestCommand(s.host));
+      const latest = code === "0" ? resticLatest(output) : undefined;
+      if (latest === undefined) throw new Error(`exit ${code || "unknown"}: ${output.split("\n").slice(-3).join(" | ")}`);
+      seen.push({ machine: s.host, latest });
+    } catch (err) {
+      seen.push({ machine: s.host, latest: undefined });
+      failures.push(`restic ${s.host}: snapshots not listed (${message(err)})`);
+    }
+  }
+  return { failures, seen };
+}
+
+/** restic forget, prune and check, from the Stack first; returns the failures. */
+async function resticMaintenance(files: FilesConfig, first: FileStack, log: (line: string) => void): Promise<string[]> {
+  const failures: string[] = [];
   const m = maintenance(new Date());
   const steps: [string, string][] = [[`forget${m.prune ? " and prune" : ""}`, resticForgetCommand(files.keep, m.prune)]];
   if (m.check) steps.push(["check", RESTIC_CHECK]);
@@ -241,6 +278,55 @@ async function backUpFiles(files: FilesConfig, log: (line: string) => void): Pro
   return failures;
 }
 
+// Variables are read by name, never listed (urbforge/urbex-cli#55), as
+// the reconciler does: GetVariable answers this for one that doesn't
+// exist.
+const NO_VARIABLE = "no variable found";
+
+/** The named variable's value; undefined if it doesn't exist. */
+async function variable(name: string): Promise<string | undefined> {
+  try {
+    const v: any = await deadline(komodo.read("GetVariable", { name }), CALL_TIMEOUT_MS, `reading ${name}`);
+    return String(v?.value ?? "");
+  } catch (err) {
+    if (message(err).includes(NO_VARIABLE)) return undefined;
+    throw err;
+  }
+}
+
+/**
+ * Keeps the run's state in URBEX_BACKUP_STATE and writes it to
+ * METRICS_FILE (written aside, then renamed: a scrape never reads half of
+ * it); returns the failures.
+ */
+async function saveState(seen: Partial<Record<Layer, Seen>>, run: { at: number; ok: boolean; failures: string[] }): Promise<string[]> {
+  const failures: string[] = [];
+  let prev: string | undefined;
+  try {
+    prev = await variable(STATE_VARIABLE);
+  } catch (err) {
+    failures.push(`state: ${STATE_VARIABLE} not read (${message(err)})`);
+  }
+  const layers: Layer[] = [...(CONFIG.proxmox ? ["proxmox" as Layer] : []), ...(CONFIG.files ? ["files" as Layer] : [])];
+  const state = nextBackupState(parseBackupState(prev), layers, seen, run);
+  const value = JSON.stringify(state);
+  try {
+    const call = prev !== undefined
+      ? komodo.write("UpdateVariableValue", { name: STATE_VARIABLE, value })
+      : komodo.write("CreateVariable", { name: STATE_VARIABLE, value, description: "Managed by urbex-backup: each machine's last backups, the last run", is_secret: false });
+    await deadline(call, CALL_TIMEOUT_MS, `saving ${STATE_VARIABLE}`);
+  } catch (err) {
+    failures.push(`state: ${STATE_VARIABLE} not saved (${message(err)})`);
+  }
+  try {
+    await Deno.writeTextFile(`${METRICS_FILE}.tmp`, backupMetrics(state));
+    await Deno.rename(`${METRICS_FILE}.tmp`, METRICS_FILE);
+  } catch (err) {
+    failures.push(`state: ${METRICS_FILE} not written, so Grafana doesn't see the backups (${message(err)}): run urbex bootstrap`);
+  }
+  return failures;
+}
+
 async function main(): Promise<void> {
   const lines: string[] = [];
   const log = (line: string) => {
@@ -249,6 +335,7 @@ async function main(): Promise<void> {
   };
   const started = Date.now();
   const failures: string[] = [];
+  const seen: Partial<Record<Layer, Seen>> = {};
   try {
     failures.push(...await dumpDatabases(log));
   } catch (err) {
@@ -259,18 +346,26 @@ async function main(): Promise<void> {
   } else {
     if (CONFIG.proxmox) {
       try {
-        failures.push(...await backUpMachines(log));
+        const r = await backUpMachines(log);
+        failures.push(...r.failures);
+        seen.proxmox = r.seen;
       } catch (err) {
         failures.push(`proxmox: ${message(err)}`);
       }
     }
     if (CONFIG.files) {
       try {
-        failures.push(...await backUpFiles(CONFIG.files, log));
+        const r = await backUpFiles(CONFIG.files, log);
+        failures.push(...r.failures);
+        seen.files = r.seen;
       } catch (err) {
         failures.push(`files: ${message(err)}`);
       }
     }
+    // The state says whether the run failed: what fails saving it
+    // can't be in it, but fails the run and goes to Loki.
+    const at = Math.floor(Date.now() / 1000);
+    failures.push(...await saveState(seen, { at, ok: failures.length === 0, failures: [...failures] }));
   }
   for (const f of failures) console.log(`FAILED ${f}`);
   const took = Math.round((Date.now() - started) / 1000);

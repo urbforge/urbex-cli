@@ -5,7 +5,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/urbforge/urbex-cli/internal/bootstrap"
 	"github.com/urbforge/urbex-cli/internal/platform"
 	"github.com/urbforge/urbex-cli/internal/proxmoxapi"
 )
@@ -141,5 +143,67 @@ func TestFilesBackupChecks(t *testing.T) {
 				t.Errorf("%s: check %d = %+v, want %s with %q", tc.name, i, c, status, piece)
 			}
 		}
+	}
+}
+
+func TestLastBackupChecks(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	h := int64(3600)
+	cfg := &platform.Config{}
+	cfg.Backups.Proxmox.Storage = "pbs"
+	cfg.Backups.Files.Target = "s3:https://s3.example.com/urbex"
+	run := func(c *platform.Config, available bool, st *bootstrap.BackupState, err error) []Check {
+		r := &Report{}
+		LastBackupChecks(c, available, st, err, now, r)
+		return r.Checks
+	}
+	good := func() *bootstrap.BackupState {
+		return &bootstrap.BackupState{
+			Run: &bootstrap.BackupRun{At: now.Unix() - h, OK: true},
+			Machines: map[string]map[string]bootstrap.BackupLayerState{
+				"urbex-gitea":  {"proxmox": {Since: 1, Last: now.Unix() - 2*h, Size: 5}, "files": {Since: 1, Last: now.Unix() - 3*h}},
+				"urbex-komodo": {"files": {Since: 1, Last: now.Unix() - 20*h}},
+			},
+		}
+	}
+
+	if c := run(&platform.Config{}, true, nil, nil); len(c) != 0 {
+		t.Errorf("no layer: %+v", c)
+	}
+	if c := run(cfg, false, nil, nil); len(c) != 0 {
+		t.Errorf("no Komodo keys: %+v", c)
+	}
+	if c := run(cfg, true, nil, errors.New("connection refused")); len(c) != 1 || c[0].Status != Warn || !strings.Contains(c[0].Detail, "connection refused") {
+		t.Errorf("unreadable: %+v", c)
+	}
+	if c := run(cfg, true, nil, nil); len(c) != 1 || c[0].Status != Warn || !strings.Contains(c[0].Detail, "hasn't run yet") || !strings.Contains(c[0].Fix, "Komodo > Actions > urbex-backup") {
+		t.Errorf("never ran: %+v", c)
+	}
+	if c := run(cfg, true, good(), nil); len(c) != 1 || c[0].Status != OK || !strings.Contains(c[0].Detail, "3 backups of proxmox and files, the oldest 20 h old") {
+		t.Errorf("good: %+v", c)
+	}
+
+	st := good()
+	st.Run = &bootstrap.BackupRun{At: now.Unix() - h, Failures: []string{"restic urbex-komodo: snapshots not listed (exit 1: Fatal: unable to open repository)"}}
+	st.Machines["urbex-komodo"]["files"] = bootstrap.BackupLayerState{Since: 1, Last: now.Unix() - 40*h}
+	st.Machines["hello-api-prod"] = map[string]bootstrap.BackupLayerState{"proxmox": {Since: now.Unix() - 50*h}}
+	st.Machines["hello-db-prod"] = map[string]bootstrap.BackupLayerState{"proxmox": {Since: now.Unix() - 2*h}}
+	c := run(cfg, true, st, nil)
+	if len(c) != 1 || c[0].Status != Fail {
+		t.Fatalf("problems: %+v", c)
+	}
+	for _, want := range []string{"failed: restic urbex-komodo: snapshots not listed", "urbex-komodo's last files backup is 40 h old", "hello-api-prod has no proxmox backup in 50 h"} {
+		if !strings.Contains(c[0].Detail, want) {
+			t.Errorf("detail lacks %q: %s", want, c[0].Detail)
+		}
+	}
+	if strings.Contains(c[0].Detail, "hello-db-prod") {
+		t.Errorf("a machine backed up for less than 36 h is no problem yet: %s", c[0].Detail)
+	}
+
+	st = good()
+	delete(st.Machines["urbex-gitea"], "proxmox")
+	if c := run(cfg, true, st, nil); c[0].Status != Fail || !strings.Contains(c[0].Detail, "the proxmox layer has no machine") {
+		t.Errorf("a layer without machines: %+v", c)
 	}
 }

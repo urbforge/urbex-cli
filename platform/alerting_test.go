@@ -139,3 +139,31 @@ func readYAML(t *testing.T, name string, v any) {
 		t.Fatalf("%s: %v", name, err)
 	}
 }
+
+// The backup alerts (urbex-cli#124): a machine without a recent backup in
+// a layer, and a failed run; silent without backups.
+func TestAlertRules_Backups(t *testing.T) {
+	got := map[string]alertRule{}
+	for _, r := range allRules(t) {
+		got[r.UID] = r
+	}
+	for uid, metric := range map[string]string{"urbex-backup-stale": "urbex_backup_last_success_timestamp_seconds", "urbex-backup-failed": "urbex_backup_last_run_success"} {
+		r, ok := got[uid]
+		if !ok {
+			t.Errorf("no rule %s", uid)
+			continue
+		}
+		if r.NoDataState != "OK" {
+			t.Errorf("%s: no backups configured, no alert: noDataState is %q", uid, r.NoDataState)
+		}
+		if !strings.Contains(r.Data[0].Model.Expr, metric) {
+			t.Errorf("%s reads no %s: %s", uid, metric, r.Data[0].Model.Expr)
+		}
+		if !strings.Contains(r.Annotations["description"], "docs/cookbook.md#the-backups-alert") {
+			t.Errorf("%s: no runbook", uid)
+		}
+	}
+	if expr := got["urbex-backup-stale"].Data[0].Model.Expr; !strings.Contains(expr, "urbex_backup_expected_since_timestamp_seconds") || !strings.Contains(expr, "by (machine, layer)") {
+		t.Errorf("stale: a machine never backed up counts from its layer's start, by machine and layer: %s", expr)
+	}
+}

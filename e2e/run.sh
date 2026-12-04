@@ -1089,6 +1089,38 @@ step backups "backups, the file layer: once its share is bound, restic copies th
   grep -q "ok .*file layer" /tmp/doctor.log || fail "doctor should say the file layer runs: $(grep -A1 "file layer" /tmp/doctor.log)"
   grep -q "warn .*backup secrets" /tmp/doctor.log || fail "doctor should warn until the secrets are stored"
 
+  # The monitoring (urbex-cli#124): each machine s last snapshot in the
+  # state, in the metrics file Komodo s telemetry agent sends, in
+  # Prometheus, in urbex status and doctor; the alerts are provisioned.
+  komodo_variable URBEX_BACKUP_STATE | python3 -c "
+import json, sys
+s = json.load(sys.stdin)
+assert s[\"run\"][\"ok\"], s[\"run\"]
+files = {m: l[\"files\"] for m, l in s[\"machines\"].items() if \"files\" in l}
+assert sorted(files) == [\"urbex-gitea\", \"urbex-keycloak\", \"urbex-komodo\"], s
+assert all(f.get(\"last\", 0) > 0 and f.get(\"size\", 0) > 0 for f in files.values()), s
+" || fail "the backup state should have a snapshot of each machine: $(komodo_variable URBEX_BACKUP_STATE)"
+  metrics=$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.201 cat /etc/komodo/metrics/urbex-backup.prom)
+  printf "%s\n" "$metrics" | grep -q "^urbex_backup_last_success_timestamp_seconds{machine=\"urbex-gitea\",layer=\"files\"} [0-9]" || fail "no metrics file on Komodo s LXC: $metrics"
+  printf "%s\n" "$metrics" | grep -qx "urbex_backup_last_run_success 1" || fail "the metrics should say the last run succeeded: $metrics"
+  for _ in $(seq 1 24); do
+    seen=$(prom_series "urbex_backup_last_success_timestamp_seconds{layer=\"files\", host=\"urbex-komodo\"}")
+    [ "$seen" = 3 ] && break
+    sleep 5
+  done
+  [ "$seen" = 3 ] || fail "Prometheus should have the last backup of the three machines, has $seen"
+  [ "$(prom_series "urbex_backup_last_run_success == 1")" = 1 ] || fail "Prometheus should have the last run, succeeded"
+  urbex status >/tmp/status.log 2>&1 || { cat /tmp/status.log; fail "urbex status failed"; }
+  for h in urbex-gitea urbex-keycloak urbex-komodo; do
+    grep -qE "^  $h +files +[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{5}  [0-9.]+ [KMG]?B$" /tmp/status.log || fail "urbex status should show the last backup of $h: $(grep -A6 "^Backups" /tmp/status.log)"
+  done
+  grep -q "^  last run .*: ok$" /tmp/status.log || fail "urbex status should show the last run: $(grep -A6 "^Backups" /tmp/status.log)"
+  grep -q "ok .*last backups.*3 backups of files" /tmp/doctor.log || fail "doctor should say the last backups are fine: $(grep "last backups" /tmp/doctor.log)"
+  pass=$(cred grafanaAdminPassword)
+  for uid in urbex-backup-stale urbex-backup-failed; do
+    curl -sf -u "admin:$pass" http://$NET.204:3000/api/v1/provisioning/alert-rules/$uid >/dev/null || fail "Grafana lacks the alert $uid"
+  done
+
   # Switched off: its Stacks and variables go; the forge, Komodo and
   # Keycloak stay up - the Stacks are a compose project of their own.
   sed -i "/^storage:/,\$d" /work/gitops/urbex.platform.yaml
@@ -1102,7 +1134,7 @@ step backups "backups, the file layer: once its share is bound, restic copies th
   expect_status http://$NET.203:8080/ 302
   [ "$(komodo_stack_state urbex-gitea)" = running ] || fail "the forge should still run"
   rm -f /work/pve-lxc-9000.json /work/pve-lxc-9001.json /work/pve-lxc-9003.json
-  echo "ok: the file layer waits for its share, copies the forge, Komodo and Keycloak with their dumps and credentials.yaml (without the main tokens) into one repository, its retention covers every machine, and it goes without touching them"'
+  echo "ok: the file layer waits for its share, copies the forge, Komodo and Keycloak with their dumps and credentials.yaml (without the main tokens) into one repository, its retention covers every machine, each machine s last backup reaches the state, Prometheus, status and doctor, and it goes without touching them"'
 
 
 step restore-platform "restore platform: the forge, Komodo and Keycloak back to one backup run, from the file layer; bootstrap brings the GitOps repo's newer commits back" '

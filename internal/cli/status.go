@@ -154,10 +154,12 @@ type platformView struct {
 	Endpoints    []endpointView    `json:"endpoints"`
 	Logins       loginsView        `json:"logins"`
 	// Backups is what is backed up, from the platform config (ADR-0036);
-	// each layer's last backup is urbforge/urbex-cli#124's.
-	Backups  string        `json:"backups"`
-	Projects []projectView `json:"projects"`
-	Warnings []string      `json:"warnings,omitempty"`
+	// LastBackups, each machine's last backup of each kind and the last
+	// run, from the backup Action (urbforge/urbex-cli#124).
+	Backups     string           `json:"backups"`
+	LastBackups *lastBackupsView `json:"lastBackups,omitempty"`
+	Projects    []projectView    `json:"projects"`
+	Warnings    []string         `json:"warnings,omitempty"`
 }
 
 type baseServiceView struct {
@@ -237,6 +239,9 @@ func platformStatus(ctx context.Context, client status.ProxmoxLister, cfg *platf
 	path, _ := credentials.DefaultPath()
 	st.Logins = logins(credentials.HostPath(path))
 	st.Backups = backupsSummary(cfg)
+	if st.LastBackups, err = lastBackups(ctx, backupKomodo(cfg, creds), cfg, time.Now()); err != nil {
+		st.Warnings = append(st.Warnings, "could not read the last backups from Komodo: "+err.Error())
+	}
 	if st.Projects, err = projectsStatus(ctx, func(w string) { st.Warnings = append(st.Warnings, w) }, cfg, creds, repoPath); err != nil {
 		return nil, err
 	}
@@ -266,6 +271,11 @@ func runBaseStatus(cmd *cobra.Command, out io.Writer, client status.ProxmoxListe
 		fmt.Fprintln(out)
 	}
 	fmt.Fprintf(out, "\nBackups: %s\n", backupsSummary(cfg))
+	if last, err := lastBackups(cmd.Context(), backupKomodo(cfg, creds), cfg, time.Now()); err != nil {
+		fmt.Fprintf(out, "  (could not read the last backups from Komodo: %v)\n", err)
+	} else {
+		printLastBackups(out, last)
+	}
 	path, _ := credentials.DefaultPath()
 	printLogins(out, credentials.HostPath(path))
 	return nil

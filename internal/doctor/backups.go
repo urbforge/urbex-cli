@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/urbforge/urbex-cli/internal/bootstrap"
 	"github.com/urbforge/urbex-cli/internal/platform"
 	"github.com/urbforge/urbex-cli/internal/proxmoxapi"
 )
@@ -179,4 +181,74 @@ func FilesBackupChecks(cfg *platform.Config, creds FilesCredentials, shareComman
 // FilesCredentials are the file layer's credentials, from credentials.yaml.
 type FilesCredentials struct {
 	Password, S3KeyID, S3Secret, SecretsStored string
+}
+
+// LastBackupChecks checks what the backup Action last did
+// (urbforge/urbex-cli#124), from the state it keeps in Komodo: whether
+// its last run succeeded - a bucket or a share that doesn't answer, a
+// storage that refuses a backup fail it - and whether every machine has a
+// backup in each layer that runs, newer than
+// bootstrap.BackupStaleAfter. st is nil before its first run, err why
+// the state couldn't be read; available is false without Komodo's keys.
+func LastBackupChecks(cfg *platform.Config, available bool, st *bootstrap.BackupState, err error, now time.Time, r *Report) {
+	add := func(status, detail, fix string) {
+		r.add(Check{Group: "backups", Name: "last backups", Status: status, Detail: detail, Fix: fix})
+	}
+	if cfg == nil || !available {
+		return
+	}
+	b := cfg.Backups.WithDefaults()
+	var layers []string
+	if b.Proxmox.Enabled() {
+		layers = append(layers, bootstrap.LayerProxmox)
+	}
+	if b.Files.Enabled() {
+		layers = append(layers, bootstrap.LayerFiles)
+	}
+	if len(layers) == 0 {
+		return
+	}
+	const runNow = "it runs every day at %s %s; to run it now, Komodo > Actions > " + bootstrap.BackupAction + " > Run"
+	switch {
+	case err != nil:
+		add(Warn, "the backup state can't be read from Komodo: "+firstLine(err.Error()), "check that Komodo answers ('urbex status')")
+		return
+	case st == nil:
+		add(Warn, "the backup Action hasn't run yet", fmt.Sprintf(runNow, b.Schedule, b.Timezone))
+		return
+	}
+	var problems []string
+	if st.Run != nil && !st.Run.OK {
+		problems = append(problems, fmt.Sprintf("the last run (%s) failed: %s", time.Unix(st.Run.At, 0).Local().Format("2006-01-02 15:04"), strings.Join(st.Run.Failures, "; ")))
+	}
+	last := st.Last()
+	counts := map[string]int{}
+	for _, l := range last {
+		counts[l.Layer]++
+		if !l.Stale(now) {
+			continue
+		}
+		if l.At.IsZero() {
+			problems = append(problems, fmt.Sprintf("%s has no %s backup in %.0f h", l.Machine, l.Layer, now.Sub(l.Since).Hours()))
+		} else {
+			problems = append(problems, fmt.Sprintf("%s's last %s backup is %.0f h old", l.Machine, l.Layer, now.Sub(l.At).Hours()))
+		}
+	}
+	for _, layer := range layers {
+		if counts[layer] == 0 {
+			problems = append(problems, "the "+layer+" layer has no machine in the state yet")
+		}
+	}
+	if len(problems) > 0 {
+		add(Fail, strings.Join(problems, "; "),
+			"see the failures in Grafana ({source=\"urbex-backup\", level=\"error\"}) or the Action's last run in Komodo, fix them, then run it again - "+fmt.Sprintf(runNow, b.Schedule, b.Timezone)+" (runbook: docs/cookbook.md#the-backups-alert)")
+		return
+	}
+	oldest := now
+	for _, l := range last {
+		if l.At.Before(oldest) {
+			oldest = l.At
+		}
+	}
+	add(OK, fmt.Sprintf("%d backups of %s, the oldest %.0f h old; the last run succeeded", len(last), strings.Join(layers, " and "), now.Sub(oldest).Hours()), "")
 }

@@ -714,6 +714,174 @@
           "legendFormat": "{{storage}}"
         }
       ]
+    },
+    {
+      "id": 15,
+      "type": "row",
+      "title": "Backups (the Komodo Action urbex-backup)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 16,
+      "type": "table",
+      "title": "Last backup, per machine and layer",
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "urbex-prometheus"
+      },
+      "description": "Each machine's last backup in each layer that runs - proxmox (vzdump) and files (restic) - as the backup Action read it on its last run. Red after 36 hours, when Grafana alerts.",
+      "targets": [
+        {
+          "refId": "Age",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "urbex-prometheus"
+          },
+          "expr": "time() - max by (machine, layer) (urbex_backup_last_success_timestamp_seconds or urbex_backup_expected_since_timestamp_seconds)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "Size",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "urbex-prometheus"
+          },
+          "expr": "max by (machine, layer) (urbex_backup_last_size_bytes)",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "machine": "Machine",
+              "layer": "Layer",
+              "Value #Age": "Age",
+              "Value #Size": "Size"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 93600
+                    },
+                    {
+                      "color": "red",
+                      "value": 129600
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "Age",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Backup sizes",
+      "gridPos": {
+        "x": 12,
+        "y": 50,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "urbex-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "urbex-prometheus"
+          },
+          "expr": "max by (machine, layer) (urbex_backup_last_size_bytes)",
+          "legendFormat": "{{machine}} {{layer}}"
+        }
+      ]
     }
   ]
 }

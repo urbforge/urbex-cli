@@ -1,6 +1,14 @@
 // deno test platform/komodo - the backup Action's decisions (backup_logic.ts).
 import {
   type BackupConfig,
+  backupMetrics,
+  backupsPath,
+  type BackupState,
+  nextBackupState,
+  parseBackupState,
+  proxmoxLatest,
+  resticLatest,
+  resticLatestCommand,
   dumpCommand,
   dumps,
   dumpsPlatform,
@@ -172,4 +180,80 @@ Deno.test("resticSummary keeps restic's summary lines, without terminal codes", 
     "Files: 12 new, 0 changed\n\x1b[2KAdded to the repository: 24.935 MiB (15.848 MiB stored)\n" +
     "processed 12 files\r\x1b[2Ksnapshot d03ffc18 saved\n";
   eq(resticSummary(output), "Added to the repository: 24.935 MiB (15.848 MiB stored); snapshot d03ffc18 saved", "summary");
+});
+
+Deno.test("monitoring: the newest backup on the storage, none without one", () => {
+  eq(backupsPath(cfg(), 9101), "/nodes/pve/storage/pbs/content?content=backup&vmid=9101", "path");
+  eq(proxmoxLatest([{ ctime: 100, size: 5 }, { ctime: 300, size: 7 }, { ctime: 200, size: 9 }]), { at: 300, size: 7 }, "newest");
+  eq(proxmoxLatest([]), undefined, "none");
+});
+
+Deno.test("monitoring: the newest restic snapshot, through a terminal's noise", () => {
+  eq(resticLatestCommand("urbex-gitea"), "(set -e; restic snapshots --json --latest 1 --host urbex-gitea --tag platform)", "command");
+  const out = "\x1b[?2004h$ (set -e; ...)\r\n" +
+    JSON.stringify([
+      { time: "2026-12-01T03:00:05.5Z", hostname: "urbex-gitea", summary: { total_bytes_processed: 1234 } },
+      { time: "2026-11-30T03:00:00Z", hostname: "urbex-gitea", summary: { total_bytes_processed: 99 } },
+    ]) + "\r\n\x1b[?2004l";
+  eq(resticLatest(out), { at: Date.parse("2026-12-01T03:00:05Z") / 1000, size: 1234 }, "newest");
+  eq(resticLatest("[]"), null, "no snapshot yet");
+  eq(resticLatest("Fatal: unable to open config file"), undefined, "not a list");
+  eq(resticLatest("[{\"time\": \"2026-12-01T03:00:00Z\"}]"), { at: Date.parse("2026-12-01T03:00:00Z") / 1000, size: 0 }, "no summary (an old restic)");
+});
+
+Deno.test("monitoring: the state keeps what it can't read again, drops what no longer runs", () => {
+  const prev: BackupState = {
+    machines: {
+      "urbex-gitea": { proxmox: { since: 10, last: 50, size: 5 }, files: { since: 10, last: 40, size: 4 } },
+      "urbex-old": { proxmox: { since: 10, last: 30, size: 3 } },
+      "urbex-komodo": { files: { since: 10, last: 45, size: 6 } },
+    },
+  };
+  const run = { at: 100, ok: false, failures: ["x"] };
+  const next = nextBackupState(prev, ["proxmox", "files"], {
+    proxmox: [
+      { machine: "urbex-gitea", latest: { at: 90, size: 9 } },
+      { machine: "hello-api-prod", latest: null },
+    ],
+    files: [
+      { machine: "urbex-gitea", latest: undefined },
+      { machine: "urbex-komodo", latest: null },
+    ],
+  }, run);
+  eq(next, {
+    run,
+    machines: {
+      "urbex-gitea": { proxmox: { since: 10, last: 90, size: 9 }, files: { since: 10, last: 40, size: 4 } },
+      "hello-api-prod": { proxmox: { since: 100 } },
+      "urbex-komodo": { files: { since: 10 } },
+    },
+  }, "next");
+  // A layer the run couldn't list keeps its machines; one that no
+  // longer runs goes.
+  eq(nextBackupState(prev, ["proxmox"], {}, run).machines, {
+    "urbex-gitea": { proxmox: { since: 10, last: 50, size: 5 } },
+    "urbex-old": { proxmox: { since: 10, last: 30, size: 3 } },
+  }, "unlisted layer, files off");
+  eq(parseBackupState(undefined), { machines: {} }, "no variable yet");
+  eq(parseBackupState("not json"), { machines: {} }, "unreadable");
+  eq(parseBackupState(JSON.stringify(next)), next, "round trip");
+});
+
+Deno.test("monitoring: the metrics, by machine and layer, and the last run", () => {
+  const text = backupMetrics({
+    run: { at: 100, ok: false, failures: ["x"] },
+    machines: { "urbex-gitea": { proxmox: { since: 10, last: 90, size: 9 }, files: { since: 20 } } },
+  });
+  const lines = text.split("\n").filter((l) => l && !l.startsWith("#"));
+  eq(lines, [
+    'urbex_backup_last_success_timestamp_seconds{machine="urbex-gitea",layer="proxmox"} 90',
+    'urbex_backup_last_size_bytes{machine="urbex-gitea",layer="proxmox"} 9',
+    'urbex_backup_expected_since_timestamp_seconds{machine="urbex-gitea",layer="proxmox"} 10',
+    'urbex_backup_expected_since_timestamp_seconds{machine="urbex-gitea",layer="files"} 20',
+    "urbex_backup_last_run_timestamp_seconds 100",
+    "urbex_backup_last_run_success 0",
+  ], "samples");
+  assert(text.includes("# TYPE urbex_backup_last_run_success gauge\n"), "typed");
+  assert(text.endsWith("\n"), "ends with a newline");
+  eq(backupMetrics({ machines: {} }), "", "nothing yet");
 });
