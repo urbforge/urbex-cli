@@ -20,12 +20,12 @@ import (
 )
 
 func newRestoreCmd() *cobra.Command {
-	var manifestPath, gitopsRepoPath, machine, from, at, storage, only string
+	var manifestPath, gitopsRepoPath, machine, from, at, storage, only, app string
 	var yes bool
 
 	cmd := &cobra.Command{
-		Use:   "restore platform | restore <env|platform> --machine <name> --from proxmox",
-		Short: "Restore the platform's data, or a whole machine from its Proxmox backup",
+		Use:   "restore platform | restore <env> [--app <name>] | restore <env|platform> --machine <name> --from proxmox",
+		Short: "Restore the platform's or an environment's data, or a whole machine from its Proxmox backup",
 		Long: `urbex restore platform puts the forge's, Komodo's and Keycloak's data back
 from the file layer of the backups (backups.files in urbex.platform.yaml),
 into the running platform: the snapshots of the newest backup run, or the
@@ -35,6 +35,15 @@ meanwhile; each service is stopped, its data replaced, and started again.
 Whatever changed since the backup is lost, in the forge the GitOps repo's
 newer commits too: run 'urbex bootstrap' afterwards to push them back from
 the working copy.
+
+urbex restore <env> puts an environment's data back from the file layer:
+each application's named volumes, and each PostgreSQL's databases from
+their dumps, as the newest backup run - or the newest at or before --at -
+that has all their machines left them. --app restores one application (or
+its group) only. The applications are stopped meanwhile, a PostgreSQL's
+users with it, and started again; a PostgreSQL stays up, its databases
+dropped and recreated from the dumps. Whatever changed since the backup
+is lost.
 
 urbex restore <env|platform> --machine <name> --from proxmox restores one
 machine of the platform or of an environment of this project
@@ -56,7 +65,19 @@ See docs/reference/cli.md in urbforge/urbex.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if args[0] == "platform" && machine == "" && (from == "" || from == "files") {
+				if app != "" {
+					return fmt.Errorf("--app is for an environment; the platform's services are --only")
+				}
 				return restorePlatformData(cmd, gitopsRepoPath, at, only, yes)
+			}
+			if machine == "" && (from == "" || from == "files") {
+				if only != "" {
+					return fmt.Errorf("--only is for 'urbex restore platform'; an environment's applications are --app")
+				}
+				return restoreProjectData(cmd, args[0], manifestPath, gitopsRepoPath, app, at, yes)
+			}
+			if app != "" {
+				return fmt.Errorf("--app is for the file layer; a whole machine is --machine")
 			}
 			if only != "" {
 				return fmt.Errorf("--only is for 'urbex restore platform', the file layer")
@@ -115,6 +136,7 @@ See docs/reference/cli.md in urbforge/urbex.`,
 	cmd.Flags().StringVar(&from, "from", "", "the backups' layer: proxmox (a whole machine), or files (the platform's data, the default for 'restore platform')")
 	cmd.Flags().StringVar(&at, "at", "", "restore the newest backup at or before this time (\"2026-11-25 06:00\", local time, or a date); default the newest")
 	cmd.Flags().StringVar(&only, "only", "", "restore platform: only these services, comma-separated (gitea, komodo, keycloak)")
+	cmd.Flags().StringVar(&app, "app", "", "restore <env>: only this application's data (or its group's)")
 	cmd.Flags().StringVar(&storage, "storage", "", "the Proxmox storage holding the backups (default backups.proxmox.storage)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "confirm: replace the data or the machine with the backup's")
 	cmd.Flags().StringVar(&manifestPath, "file", "urbex.yaml", "path to the app manifest (for an environment)")

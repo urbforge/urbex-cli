@@ -1,0 +1,25 @@
+# The projects' data in the backups' file layer (urbforge/urbex-cli#123):
+# a PostgreSQL, copied as its dumps, and an application with a named
+# volume copied after its backup.before, one kept out (backup: false),
+# that uses the PostgreSQL - stopped while its databases are restored.
+apiVersion: urbex/v1
+project: keep
+environments: [prod]
+services:
+  - name: db
+    image: docker.io/library/postgres
+    version: "17"
+    provides: postgres
+    ready_within: 90s
+    volumes:
+      - { name: data, path: /var/lib/postgresql, size: 1Gi }
+  - name: files
+    image: docker.io/library/caddy
+    version: "2.10"
+    port: 80
+    uses: [db]
+    backup:
+      before: date > /data/flushed
+    volumes:
+      - { name: data, path: /data, size: 1Gi }
+      - { name: cache, path: /cache, size: 1Gi, backup: false }

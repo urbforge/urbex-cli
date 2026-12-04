@@ -15,9 +15,12 @@
 //     backups.proxmox.storage, and waits for each task;
 //  3. with the file layer (urbforge/urbex-cli#122), copies the forge's,
 //     Komodo's and Keycloak's data with restic, from the backup Stack next
-//     to each, into the platform's repository; then forgets the snapshots
-//     beyond backups.files.keep, prunes on Sundays and checks a sample on
-//     the 1st of the month;
+//     to each, into the platform's repository; then the projects' named
+//     volumes and dumps, from the backup Stack urbex apply puts on each
+//     of their LXCs with data, after each application's backup.before
+//     (urbforge/urbex-cli#123); then forgets the snapshots beyond
+//     backups.files.keep, prunes on Sundays and checks a sample on the
+//     1st of the month;
 //  4. reads each machine's last backup in each layer - from the storage's
 //     list of backups, from restic's snapshots - and keeps them in the
 //     variable URBEX_BACKUP_STATE, for urbex status and doctor, and in
@@ -141,8 +144,25 @@ async function runIn(d: { stack: string; service: string }, command: string): Pr
   return { output: lines.join("\n").trim(), code: code.trim() };
 }
 
+/** Komodo's Stacks: their names and tags, the tags' names, their states. */
+interface Stacks {
+  list: { name: string; tags: string[] }[];
+  tagNames: Record<string, string>;
+  states: Record<string, string>;
+}
+
+async function listStacks(): Promise<Stacks> {
+  const stacks: any[] = await deadline(komodo.read("ListStacks", {}), CALL_TIMEOUT_MS, "listing stacks");
+  const tags: any[] = await deadline(komodo.read("ListTags", {}), CALL_TIMEOUT_MS, "listing tags");
+  const tagNames: Record<string, string> = {};
+  for (const t of tags) tagNames[t._id?.$oid ?? t.id ?? ""] = t.name;
+  const states: Record<string, string> = {};
+  for (const s of stacks) states[s.name] = String(s.info?.state ?? "");
+  return { list: stacks.map((s) => ({ name: s.name, tags: s.tags ?? [] })), tagNames, states };
+}
+
 /** Dumps the databases; returns the failures. */
-async function dumpDatabases(log: (line: string) => void): Promise<string[]> {
+async function dumpDatabases(stacks: Stacks, log: (line: string) => void): Promise<string[]> {
   const failures: string[] = [];
   if (dumpsPlatform(CONFIG)) {
     try {
@@ -153,13 +173,8 @@ async function dumpDatabases(log: (line: string) => void): Promise<string[]> {
       failures.push(`komodo: database not dumped (${message(err)})`);
     }
   }
-  const stacks: any[] = await deadline(komodo.read("ListStacks", {}), CALL_TIMEOUT_MS, "listing stacks");
-  const tags: any[] = await deadline(komodo.read("ListTags", {}), CALL_TIMEOUT_MS, "listing tags");
-  const tagNames: Record<string, string> = {};
-  for (const t of tags) tagNames[t._id?.$oid ?? t.id ?? ""] = t.name;
-  const states: Record<string, string> = {};
-  for (const s of stacks) states[s.name] = String(s.info?.state ?? "");
-  const projects = projectDumps(stacks.map((s) => ({ name: s.name, tags: s.tags ?? [] })), tagNames);
+  const { states } = stacks;
+  const projects = projectDumps(stacks.list, stacks.tagNames);
   for (const d of dumps(CONFIG, projects)) {
     if (states[d.stack] !== undefined && states[d.stack] !== "running") {
       failures.push(`${d.stack}: not dumped, the stack is ${states[d.stack] || "unknown"}`);
@@ -227,11 +242,43 @@ async function backUpMachines(log: (line: string) => void): Promise<{ failures: 
   return { failures, seen };
 }
 
-/** The file layer: restic in each backup Stack, then the retention; returns the failures, and the snapshots it then sees. */
-async function backUpFiles(files: FilesConfig, log: (line: string) => void): Promise<{ failures: string[]; seen: Seen }> {
+/** The projects' backup Stacks, from their environments' variables; returns them and the failures. */
+async function projectStacks(stacks: Stacks): Promise<{ stacks: FileStack[]; failures: string[] }> {
+  const out: FileStack[] = [];
   const failures: string[] = [];
+  for (const name of projectBackupVariables(stacks.list, stacks.tagNames)) {
+    try {
+      const value = await variable(name);
+      if (value === undefined) continue; // the environment is going: urbex destroy removes it first
+      const parsed = parseProjectStacks(value);
+      if (!parsed) throw new Error("not a list of backup Stacks: run urbex apply for the environment");
+      out.push(...parsed);
+    } catch (err) {
+      failures.push(`${name}: not read, so its environment isn't backed up (${message(err)})`);
+    }
+  }
+  return { stacks: out, failures };
+}
+
+/** The file layer: restic in each backup Stack, then the retention; returns the failures, and the snapshots it then sees. */
+async function backUpFiles(files: FilesConfig, all: Stacks, log: (line: string) => void): Promise<{ failures: string[]; seen: Seen }> {
+  const failures: string[] = [];
+  const projects = await projectStacks(all);
+  failures.push(...projects.failures);
+  const stacks = [...files.stacks, ...projects.stacks];
   let first: FileStack | undefined; // the first Stack that backed up
-  for (const s of files.stacks) {
+  for (const s of stacks) {
+    // A command that fails is reported, and the volumes are copied
+    // anyway: a copy without the flush beats none.
+    for (const b of s.before ?? []) {
+      try {
+        const { output, code } = await runIn(b, beforeCommand(b));
+        if (code !== "0") throw new Error(`exit ${code || "unknown"}: ${output.split("\n").slice(-3).join(" | ")}`);
+        log(`${b.stack}: backup.before done`);
+      } catch (err) {
+        failures.push(`${b.stack}: backup.before failed, its volumes copied anyway (${message(err)})`);
+      }
+    }
     try {
       const { output, code } = await runIn({ stack: s.stack, service: "restic" }, resticBackupCommand(s));
       if (code !== "0") throw new Error(`exit ${code || "unknown"}: ${output.split("\n").slice(-3).join(" | ")}`);
@@ -246,9 +293,9 @@ async function backUpFiles(files: FilesConfig, log: (line: string) => void): Pro
   if (first) failures.push(...await resticMaintenance(files, first, log));
   // Each machine's last snapshot, saved today or not.
   const seen: Seen = [];
-  for (const s of files.stacks) {
+  for (const s of stacks) {
     try {
-      const { output, code } = await runIn({ stack: s.stack, service: "restic" }, resticLatestCommand(s.host));
+      const { output, code } = await runIn({ stack: s.stack, service: "restic" }, resticLatestCommand(s));
       const latest = code === "0" ? resticLatest(output) : undefined;
       if (latest === undefined) throw new Error(`exit ${code || "unknown"}: ${output.split("\n").slice(-3).join(" | ")}`);
       seen.push({ machine: s.host, latest });
@@ -336,8 +383,10 @@ async function main(): Promise<void> {
   const started = Date.now();
   const failures: string[] = [];
   const seen: Partial<Record<Layer, Seen>> = {};
+  let stacks: Stacks | undefined;
   try {
-    failures.push(...await dumpDatabases(log));
+    stacks = await listStacks();
+    failures.push(...await dumpDatabases(stacks, log));
   } catch (err) {
     failures.push(`dumps: ${message(err)}`);
   }
@@ -355,7 +404,7 @@ async function main(): Promise<void> {
     }
     if (CONFIG.files) {
       try {
-        const r = await backUpFiles(CONFIG.files, log);
+        const r = await backUpFiles(CONFIG.files, stacks ?? { list: [], tagNames: {}, states: {} }, log);
         failures.push(...r.failures);
         seen.files = r.seen;
       } catch (err) {

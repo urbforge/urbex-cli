@@ -670,6 +670,39 @@ func (c *Client) DeployStack(ctx context.Context, name string) (*Update, error) 
 	return result, err
 }
 
+// StopStack stops the named Stack's containers, keeping them, and waits
+// for it. The reconciler leaves a Stack an operator stopped alone
+// (OPERATOR_STOPS in platform/komodo/reconcile.ts) until it is started.
+func (c *Client) StopStack(ctx context.Context, name string) error {
+	return c.executeStack(ctx, "StopStack", name)
+}
+
+// StartStack starts the named Stack's stopped containers and waits for
+// it.
+func (c *Client) StartStack(ctx context.Context, name string) error {
+	return c.executeStack(ctx, "StartStack", name)
+}
+
+func (c *Client) executeStack(ctx context.Context, op, name string) error {
+	return c.whenNotBusy(ctx, func() error {
+		var u Update
+		if err := c.call(ctx, "execute", op, map[string]string{"stack": name}, &u); err != nil {
+			return fmt.Errorf("%s %s: %w", op, name, err)
+		}
+		done, err := c.WaitUpdate(ctx, u.ID.OID, c.pollInterval)
+		if err != nil {
+			return err
+		}
+		if !done.Success {
+			if done.mentions("busy") {
+				return fmt.Errorf("komodo stack %s is busy", name)
+			}
+			return fmt.Errorf("%s %s failed - %s", op, name, c.ExplainFailure(ctx, done))
+		}
+		return nil
+	})
+}
+
 // mentions reports whether any of the update's logs contains text.
 func (u *Update) mentions(text string) bool {
 	for _, l := range u.Logs {
