@@ -19,6 +19,11 @@ services:
       # docs/decisions/0026-technitium-internal-dns-records.md in
       # urbforge/urbex.
       # The admin password is in technitium.env, on the server only.
+      # Where names outside the zone go, from the first start: the other
+      # LXCs resolve through Technitium only (urbforge/urbex-cli#182).
+      # Read when the server has no configuration yet; bootstrap sets them
+      # again through the API.
+      - DNS_SERVER_FORWARDERS={{ urbex_nameservers | default('') | split(',') | reject('equalto', ansible_host) | reject('equalto', '') | join(',') }}
     env_file: ./technitium.env
     volumes:
       - technitium-data:/etc/dns

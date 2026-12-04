@@ -17,6 +17,10 @@ type inventoryHost struct {
 	// pulled while the other base services install
 	// (urbforge/urbex-cli#30), so that deploy only starts them.
 	Images []string `yaml:"urbex_images,omitempty"`
+	// Nameservers are the LXC's, comma-separated: the common role writes
+	// them to /etc/resolv.conf, since Proxmox applies a change of a
+	// running LXC's only at its next start (urbforge/urbex-cli#182).
+	Nameservers string `yaml:"urbex_nameservers,omitempty"`
 }
 
 type inventoryGroup struct {
@@ -65,7 +69,10 @@ type inventoryRoot struct {
 // ep are the endpoints the services are configured with, by internal
 // name.
 // Secrets are not inventory vars: roles read them from the environment.
-func writeInventory(ansibleDir, domain string, ep Endpoints, pub PublicEndpoints, serviceIPs map[string]string) error {
+// lxcNameservers are every LXC's nameservers but Technitium's,
+// technitiumNameservers its own (platform.Config's LXCNameservers and
+// TechnitiumNameservers).
+func writeInventory(ansibleDir, domain string, ep Endpoints, pub PublicEndpoints, serviceIPs map[string]string, lxcNameservers, technitiumNameservers []string) error {
 	repoPath := filepath.Dir(ansibleDir)
 	if err := knownhosts.Ensure(repoPath); err != nil {
 		return err
@@ -107,9 +114,13 @@ func writeInventory(ansibleDir, domain string, ep Endpoints, pub PublicEndpoints
 		}
 		hostname := Hostname(svc.Name)
 		groupName := "urbex_" + svc.Name
+		nameservers := lxcNameservers
+		if svc.Name == "technitium" {
+			nameservers = technitiumNameservers
+		}
 		root.All.Children[groupName] = inventoryGroup{
 			Hosts: map[string]inventoryHost{
-				hostname: {AnsibleHost: serviceIPs[hostname], Service: svc.Name, Images: stackImages(svc.Name)},
+				hostname: {AnsibleHost: serviceIPs[hostname], Service: svc.Name, Images: stackImages(svc.Name), Nameservers: strings.Join(nameservers, ",")},
 			},
 		}
 	}

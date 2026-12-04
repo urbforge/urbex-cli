@@ -65,10 +65,13 @@ machine() { # machine <hostname> <last-octet>: (re)create a fake LXC
     --network "$NETWORK" --ip "$NET.$2" \
     -v "$name-docker:/var/lib/docker" -v "$name-containerd:/var/lib/containerd" \
     ${share[@]+"${share[@]}"} urbex-e2e-machine >/dev/null
-  # Technitium first, then the network's resolver - as Terraform sets up
-  # a real LXC. Not with --dns: podman's resolver would forward to
-  # Technitium, which forwards back to it.
-  podman exec "$name" sh -c "printf 'nameserver $NET.202\nnameserver $NET.1\n' >/etc/resolv.conf"
+  # Technitium only, as Terraform sets up a real LXC; Technitium's own
+  # machine itself, then the network's resolver, its forwarder (ADR-0027,
+  # urbforge/urbex-cli#182). Not with --dns: podman's resolver would
+  # forward to Technitium, which forwards back to it.
+  local ns="nameserver $NET.202\n"
+  [ "$1" = urbex-technitium ] && ns="nameserver $NET.202\nnameserver $NET.1\n"
+  podman exec "$name" sh -c "printf '$ns' >/etc/resolv.conf"
 }
 
 teardown() {
@@ -377,6 +380,18 @@ step bootstrap "bootstrap: base services and platform setup" '
   done
   # Docker Hub through the cache (docker.registryMirrors, urbex-cli#150).
   ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.201 cat /etc/docker/daemon.json | grep -q "\"http://$NET.190:5000\"" || fail "the machines should use the Docker Hub mirror"
+  # Every LXC resolves through Technitium only, and the LXC of Technitium
+  # through itself, then its forwarder (ADR-0027): an Alpine client - musl asks every
+  # nameserver at once - finds internal names every time, on the host
+  # network and on a Docker network (urbforge/urbex-cli#182).
+  on() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.$1 "$2"; }
+  [ "$(on 201 "grep ^nameserver /etc/resolv.conf")" = "nameserver $NET.202" ] || fail "the komodo LXC should resolve through technitium only: $(on 201 "grep ^nameserver /etc/resolv.conf")"
+  [ "$(on 202 "grep ^nameserver /etc/resolv.conf | tr -s \"\n\" \" \"")" = "nameserver $NET.202 nameserver $NET.1 " ] || fail "the technitium LXC should resolve through itself, then its forwarder: $(on 202 "grep ^nameserver /etc/resolv.conf")"
+  probe="n=0; for i in \$(seq 50); do getent hosts git.urbex.urbex.test >/dev/null || n=\$((n+1)); done; echo \$n"
+  for net in host bridge; do
+    misses=$(echo "$probe" | on 201 "docker run -i --rm --network $net --entrypoint sh docker.io/library/docker:29.9.3-cli")
+    [ "$misses" = 0 ] || fail "an Alpine client on the $net network missed git.urbex.urbex.test $misses times in 50"
+  done
   curl -s http://$NET.190:5000/v2/_catalog | grep -q "library/" || fail "nothing came through the Docker Hub cache: $(curl -s http://$NET.190:5000/v2/_catalog)"
   echo "ok: platform is up"'
 
@@ -876,7 +891,7 @@ prep_reboot() {
   sleep 150
   podman start e2e-shop-db-prod e2e-shop-api-prod e2e-shop-web-prod >/dev/null
   for m in db api web; do
-    podman exec e2e-shop-$m-prod sh -c "printf 'nameserver $NET.202\nnameserver $NET.1\n' >/etc/resolv.conf"
+    podman exec e2e-shop-$m-prod sh -c "printf 'nameserver $NET.202\n' >/etc/resolv.conf"
   done
   podman exec e2e-shop-db-prod sh -c 'mount --bind /srv/volumes/db/data /srv/volumes/db/data'
 }

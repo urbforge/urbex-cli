@@ -159,16 +159,24 @@ func TestInternalZoneAndNames(t *testing.T) {
 func TestDNSForwardersAndNameservers(t *testing.T) {
 	cfg := &Config{}
 	cfg.Proxmox.Network.Gateway = "192.168.1.1"
-	if got := strings.Join(cfg.LXCNameservers("192.168.1.202"), ","); got != "192.168.1.202,192.168.1.1" {
-		t.Errorf("default = %q, want Technitium then the gateway", got)
+	// Technitium only, whatever the forwarders: musl asks every
+	// nameserver at once (urbforge/urbex-cli#182).
+	if got := strings.Join(cfg.LXCNameservers("192.168.1.202"), ","); got != "192.168.1.202" {
+		t.Errorf("LXCNameservers = %q, want Technitium only", got)
+	}
+	if got := strings.Join(cfg.TechnitiumNameservers("192.168.1.202"), ","); got != "192.168.1.202,192.168.1.1" {
+		t.Errorf("TechnitiumNameservers = %q, want itself then the gateway", got)
 	}
 	cfg.Proxmox.Network.DNSServers = []string{"192.168.1.53"}
 	if got := strings.Join(cfg.DNSForwarders(), ","); got != "192.168.1.53" {
 		t.Errorf("forwarders = %q, want network.dnsServers", got)
 	}
 	cfg.DNS.Forwarders = []string{"1.1.1.1", "192.168.1.202"}
-	if got := strings.Join(cfg.LXCNameservers("192.168.1.202"), ","); got != "192.168.1.202,1.1.1.1" {
-		t.Errorf("with dns.forwarders = %q (Technitium listed once)", got)
+	if got := strings.Join(cfg.LXCNameservers("192.168.1.202"), ","); got != "192.168.1.202" {
+		t.Errorf("with dns.forwarders, LXCNameservers = %q, want Technitium only", got)
+	}
+	if got := strings.Join(cfg.TechnitiumNameservers("192.168.1.202"), ","); got != "192.168.1.202,1.1.1.1" {
+		t.Errorf("with dns.forwarders, TechnitiumNameservers = %q (itself listed once)", got)
 	}
 }
 

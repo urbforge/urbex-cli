@@ -143,7 +143,8 @@ func (o *Orchestrator) Run(ctx context.Context, opts Options) error {
 	}
 
 	ansibleDir := filepath.Join(opts.GitOpsRepoPath, "ansible")
-	if err := writeInventory(ansibleDir, o.Config.Domain, internal, PublicEndpointsFor(o.Config), ips); err != nil {
+	nameservers := o.Config.LXCNameservers(ips[Hostname("technitium")])
+	if err := writeInventory(ansibleDir, o.Config.Domain, internal, PublicEndpointsFor(o.Config), ips, nameservers, o.Config.TechnitiumNameservers(ips[Hostname("technitium")])); err != nil {
 		return fmt.Errorf("writing ansible inventory: %w", err)
 	}
 

@@ -449,10 +449,21 @@ func (c *Config) DNSForwarders() []string {
 	return []string{c.Proxmox.Network.Gateway}
 }
 
-// LXCNameservers are the nameservers of every LXC, given Technitium's
-// address: Technitium first, then its forwarders, so public names keep
-// resolving when Technitium is down.
+// LXCNameservers are the nameservers of every LXC but Technitium's own,
+// given Technitium's address: Technitium only (ADR-0027). With its
+// forwarders too, musl - Alpine images - asks every nameserver at once
+// and takes the first answer, and a forwarder's NXDOMAIN for an internal
+// name can win (urbforge/urbex-cli#182).
 func (c *Config) LXCNameservers(technitiumIP string) []string {
+	return []string{technitiumIP}
+}
+
+// TechnitiumNameservers are the nameservers of Technitium's own LXC,
+// given its address: Technitium, for the internal names (its Komodo
+// agent connects to Komodo by name), then its forwarders, for the time
+// before Technitium runs on its first bootstrap. No Alpine image runs
+// there to race them (urbforge/urbex-cli#182).
+func (c *Config) TechnitiumNameservers(technitiumIP string) []string {
 	servers := []string{technitiumIP}
 	for _, f := range c.DNSForwarders() {
 		if f != technitiumIP {

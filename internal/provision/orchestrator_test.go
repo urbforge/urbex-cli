@@ -755,10 +755,10 @@ func TestApply_SetsUpProjectAndAnEmptyProdEnvironment(t *testing.T) {
 		}
 	}
 	// The LXCs reach the platform by name: the only addresses are the
-	// hosts Ansible connects to (ADR-0027).
+	// hosts Ansible connects to and their resolver (ADR-0027).
 	ip := regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
 	for _, line := range strings.Split(string(inventory), "\n") {
-		if !strings.Contains(line, "ansible_host:") && ip.MatchString(line) {
+		if !strings.Contains(line, "ansible_host:") && !strings.Contains(line, "urbex_nameservers:") && ip.MatchString(line) {
 			t.Errorf("inventory holds an address: %q", line)
 		}
 	}

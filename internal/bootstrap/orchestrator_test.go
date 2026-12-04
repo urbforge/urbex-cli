@@ -532,9 +532,10 @@ func TestRun_SetsUpGiteaAndKomodoAndPushesGitOpsRepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The addresses ADR-0027 allows: the LXCs' own and their resolvers.
 	ip := regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
 	for _, line := range strings.Split(string(inventory), "\n") {
-		if !strings.Contains(line, "ansible_host:") && ip.MatchString(line) {
+		if !strings.Contains(line, "ansible_host:") && !strings.Contains(line, "urbex_nameservers:") && ip.MatchString(line) {
 			t.Errorf("inventory holds an address (ADR-0027): %q", line)
 		}
 	}
