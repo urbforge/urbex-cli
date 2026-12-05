@@ -265,7 +265,7 @@ func (o *Orchestrator) setupBackups(ctx context.Context, k BackupKomodo) error {
 			b.Schedule, b.Timezone, strings.Join(b.Proxmox.Machines, " and "), b.Proxmox.Storage)
 	}
 	if filesOn {
-		fmt.Fprintf(o.Out, "Backups: every day at %s (%s), the forge's, Komodo's and Keycloak's data with restic to %s.\n",
+		fmt.Fprintf(o.Out, "Backups: every day at %s (%s), the forge's, Komodo's and Keycloak's data and the projects' volumes and databases with restic to %s.\n",
 			b.Schedule, b.Timezone, b.Files.Target)
 	}
 	return nil
