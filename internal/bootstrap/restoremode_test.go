@@ -217,3 +217,23 @@ func TestRun_Restore_StopsAfterTheLXCsUntilTheShareIsBound(t *testing.T) {
 		t.Errorf("it should print the pct set commands and how to go on:\n%s", out)
 	}
 }
+
+// The restored credentials hold the lost Technitium's token: a new one is
+// minted, and the zone and records are written with it.
+func TestRun_Restore_MintsATechnitiumTokenForTheNewTechnitium(t *testing.T) {
+	o, _, _ := newRestoreOrchestrator(t)
+	fp := &fakePlatform{staleTechnitiumToken: "lost-token"}
+	adopt := o.Clients.AdoptRepo
+	o.Clients = fp.clients()
+	o.Clients.AdoptRepo = adopt
+	o.Credentials.TechnitiumToken = "lost-token"
+	if err := o.Run(context.Background(), Options{GitOpsRepoPath: restoreRepo(t), Restore: &RestoreOptions{}}); err != nil {
+		t.Fatal(err)
+	}
+	if o.Credentials.TechnitiumToken != "technitium-token" {
+		t.Errorf("a new token should replace the lost one: %q", o.Credentials.TechnitiumToken)
+	}
+	if len(fp.technitiumZones) == 0 || len(fp.records) == 0 {
+		t.Errorf("the zone and records should be written with the new token: %v %v", fp.technitiumZones, fp.records)
+	}
+}

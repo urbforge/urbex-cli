@@ -47,6 +47,11 @@ type APIError struct {
 
 func (e *APIError) Error() string { return "technitium: " + e.Message }
 
+// ErrInvalidToken is Technitium refusing the token: one minted by
+// another Technitium - a restored platform's credentials
+// (urbforge/urbex-cli#123), a Technitium LXC recreated - or deleted.
+var ErrInvalidToken = errors.New("technitium: the API token is invalid (minted by another Technitium, or deleted)")
+
 // AlreadyExists reports whether err is Technitium refusing to create a
 // zone that already exists - fine to ignore.
 func AlreadyExists(err error) bool { return matches(err, "already exists") }
@@ -185,8 +190,19 @@ func (c *Client) do(ctx context.Context, path string, query url.Values, out any)
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return fmt.Errorf("technitium %s: %s: %s", path, resp.Status, strings.TrimSpace(string(data)))
 	}
-	if envelope.Status == "error" {
+	switch envelope.Status {
+	case "ok":
+	case "invalid-token":
+		return ErrInvalidToken
+	case "error":
 		return &APIError{Status: resp.StatusCode, Message: envelope.ErrorMessage}
+	default:
+		// "2fa-required" and whatever else: never taken as success.
+		msg := envelope.ErrorMessage
+		if msg == "" {
+			msg = "status " + envelope.Status
+		}
+		return &APIError{Status: resp.StatusCode, Message: msg}
 	}
 	if out != nil {
 		// createToken's fields are top-level, not nested under "response".
