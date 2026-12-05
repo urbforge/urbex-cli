@@ -444,3 +444,34 @@ func TestVariables_ReadByNameNeverListed(t *testing.T) {
 		}
 	}
 }
+
+// The reconcile Action runs every minute: updating it meanwhile is
+// refused as busy, and retried (urbforge/urbex-cli#123's drill hit it).
+func TestEnsureAction_WaitsWhileTheActionIsBusy(t *testing.T) {
+	updates := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/read/ListActions":
+			w.Write([]byte(`[{"id":"a1","name":"urbex-reconcile"}]`))
+		case "/write/UpdateAction":
+			updates++
+			if updates < 2 {
+				w.WriteHeader(500)
+				w.Write([]byte(`{"error":"Action busy","trace":[]}`))
+				return
+			}
+			w.Write([]byte(`{}`))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+	c := New(server.URL, "k", "s")
+	c.pollInterval = time.Millisecond
+	if err := c.EnsureAction(context.Background(), "urbex-reconcile", ActionConfig{}); err != nil {
+		t.Fatalf("EnsureAction: %v", err)
+	}
+	if updates != 2 {
+		t.Errorf("expected 2 attempts, got %d", updates)
+	}
+}
