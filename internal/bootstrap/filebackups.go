@@ -75,6 +75,7 @@ func (o *Orchestrator) fileBackupStacks() []PlatformStack {
 		stacks = append(stacks, PlatformStack{
 			Name: FileBackupStackName(svc), Dir: "backup-" + svc, Server: Hostname(svc),
 			ProjectName: FileBackupProject, Config: map[string]string{}, Environment: stackEnv,
+			After: true,
 		})
 	}
 	return stacks

@@ -52,6 +52,10 @@ type PlatformStack struct {
 	// ProjectName is the compose project; "" is "urbex", the base
 	// services' own.
 	ProjectName string
+	// After deploys it once the others are up: it reads their volumes,
+	// which their first deploy creates (a backup Stack and its service's
+	// dumps).
+	After bool
 }
 
 // ComposeWrapper is the command every Stack deployed from the GitOps repo
@@ -330,9 +334,10 @@ func renderEnv(vars map[string]string) string {
 
 // stackDeploy is a Stack Komodo deploys, with its config and kind tag.
 type stackDeploy struct {
-	name string
-	cfg  komodo.StackConfig
-	tag  string
+	name  string
+	cfg   komodo.StackConfig
+	tag   string
+	after bool
 }
 
 // platformStackDeploys are the platform's Stacks, deployed from the GitOps
@@ -370,7 +375,7 @@ func (o *Orchestrator) platformStackDeploys(stacks []PlatformStack) ([]stackDepl
 			cfg.ConfigFiles = append(cfg.ConfigFiles, komodo.ConfigFile{Path: "secrets.sops.env", Requires: "Redeploy"})
 			cfg.ComposeCmdWrapper = ComposeWrapper
 		}
-		deploys = append(deploys, stackDeploy{name: st.Name, tag: PlatformTag, cfg: cfg})
+		deploys = append(deploys, stackDeploy{name: st.Name, tag: PlatformTag, cfg: cfg, after: st.After})
 	}
 	return deploys, nil
 }
@@ -389,6 +394,28 @@ func (o *Orchestrator) deployStacks(ctx context.Context, k KomodoAPI, deploys []
 			return err
 		}
 	}
+	// Two waves: the Stacks marked after wait for the others.
+	var first, after []stackDeploy
+	for _, d := range deploys {
+		if d.after {
+			after = append(after, d)
+		} else {
+			first = append(first, d)
+		}
+	}
+	for _, wave := range [][]stackDeploy{first, after} {
+		if err := deployWave(ctx, k, wave); err != nil {
+			return err
+		}
+	}
+	for _, d := range deploys {
+		fmt.Fprintf(o.Out, "Deployed %s with Komodo.\n", d.name)
+	}
+	return nil
+}
+
+// deployWave deploys the Stacks at once and waits for them all.
+func deployWave(ctx context.Context, k KomodoAPI, deploys []stackDeploy) error {
 	errs := make([]error, len(deploys))
 	var wg sync.WaitGroup
 	for i, d := range deploys {
@@ -405,11 +432,5 @@ func (o *Orchestrator) deployStacks(ctx context.Context, k KomodoAPI, deploys []
 		}()
 	}
 	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return err
-	}
-	for _, d := range deploys {
-		fmt.Fprintf(o.Out, "Deployed %s with Komodo.\n", d.name)
-	}
-	return nil
+	return errors.Join(errs...)
 }

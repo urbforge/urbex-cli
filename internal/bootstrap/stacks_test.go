@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,5 +75,23 @@ func TestRun_KeycloakHostnameWithCloudflare(t *testing.T) {
 	config, _ := os.ReadFile(filepath.Join(dir, "platform/keycloak/config.env"))
 	if !strings.Contains(string(config), "KC_HOSTNAME=https://auth-urbex.cubotto.net\n") || !strings.Contains(string(config), "KC_HTTP_ENABLED=true\n") || strings.Contains(string(config), "KC_HOSTNAME_STRICT") {
 		t.Errorf("keycloak config.env with Cloudflare:\n%s", config)
+	}
+}
+
+// A backup Stack reads its service's volume, which the service's first
+// deploy creates: it is deployed after every other Stack is up.
+func TestDeployStacks_BackupStacksAfterTheOthers(t *testing.T) {
+	f := &fakePlatform{}
+	o := &Orchestrator{Out: io.Discard}
+	deploys := []stackDeploy{
+		{name: "urbex-backup-keycloak", after: true},
+		{name: "urbex-keycloak"},
+		{name: "urbex-gitea"},
+	}
+	if err := o.deployStacks(context.Background(), &fakeKomodo{f: f}, deploys); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deployed) != 3 || f.deployed[2] != "urbex-backup-keycloak" {
+		t.Errorf("the backup Stack should come last: %v", f.deployed)
 	}
 }
