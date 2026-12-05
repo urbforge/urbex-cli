@@ -193,7 +193,10 @@ func restorePlatformData(cmd *cobra.Command, gitopsRepoPath, at, only string, ye
 	if err != nil {
 		return err
 	}
-	env := append(creds.Env("URBEX_BACKUP_PASSWORD", "URBEX_BACKUP_S3_ACCESS_KEY_ID", "URBEX_BACKUP_S3_SECRET_ACCESS_KEY"),
+	// Komodo's API key: the playbook waits for Core to know the platform
+	// Stacks' state after restarting it (urbforge/urbex-cli#188).
+	env := append(creds.Env("URBEX_BACKUP_PASSWORD", "URBEX_BACKUP_S3_ACCESS_KEY_ID", "URBEX_BACKUP_S3_SECRET_ACCESS_KEY",
+		"URBEX_KOMODO_API_KEY", "URBEX_KOMODO_API_SECRET"),
 		"URBEX_BACKUP_REPOSITORY="+bootstrap.BackupRepository(cfg))
 	return restore.Platform(cmd.Context(), runner.ExecRunner{Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr()}, cmd.OutOrStdout(), restore.PlatformOptions{
 		Services:       services,
