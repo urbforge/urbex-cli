@@ -65,14 +65,7 @@ func (o *Orchestrator) fileBackupStacks() []PlatformStack {
 	if !f.Enabled() {
 		return nil
 	}
-	env := "RESTIC_REPOSITORY=[[" + BackupRepositoryVariable + "]]\n" +
-		"RESTIC_PASSWORD=[[" + BackupPasswordVariable + "]]\n"
-	if f.S3() {
-		env += "AWS_ACCESS_KEY_ID=[[" + BackupS3KeyIDVariable + "]]\n" +
-			"AWS_SECRET_ACCESS_KEY=[[" + BackupS3SecretKeyVariable + "]]\n"
-	} else {
-		env += "URBEX_BACKUP_REPO=" + BackupShareMount + "\n"
-	}
+	env := BackupStackEnvironment(f)
 	var stacks []PlatformStack
 	for _, svc := range FileBackupServices {
 		stackEnv := env
@@ -85,6 +78,19 @@ func (o *Orchestrator) fileBackupStacks() []PlatformStack {
 		})
 	}
 	return stacks
+}
+
+// BackupStackEnvironment is a backup Stack's .env: the repository, its
+// password and the bucket's key as Komodo variables, or the share's
+// mount.
+func BackupStackEnvironment(f platform.FilesBackups) string {
+	env := "RESTIC_REPOSITORY=[[" + BackupRepositoryVariable + "]]\n" +
+		"RESTIC_PASSWORD=[[" + BackupPasswordVariable + "]]\n"
+	if f.S3() {
+		return env + "AWS_ACCESS_KEY_ID=[[" + BackupS3KeyIDVariable + "]]\n" +
+			"AWS_SECRET_ACCESS_KEY=[[" + BackupS3SecretKeyVariable + "]]\n"
+	}
+	return env + "URBEX_BACKUP_REPO=" + BackupShareMount + "\n"
 }
 
 // ensureBackupPassword generates the restic repository's password the

@@ -55,9 +55,10 @@ machine() { # machine <hostname> <last-octet>: (re)create a fake LXC
   # container's own overlay root.
   # The machines with the platform's data have the node's share bound,
   # as the operator's pct set does (step backups): one folder of the
-  # work dir, the same in each, as a NAS is.
+  # work dir, the same in each, as a NAS is; so do the keep project's
+  # (step backups-projects).
   local share=()
-  case "$1" in urbex-gitea | urbex-komodo | urbex-keycloak)
+  case "$1" in urbex-gitea | urbex-komodo | urbex-keycloak | keep-*)
     mkdir -p "$WORK/node-share"
     share=(-v "$WORK/node-share:/mnt/urbex-backup:z") ;;
   esac
@@ -228,6 +229,7 @@ if [ -n "$ONLY" ]; then
   commit_stack shop e2e/linked/urbex.yaml
   commit_stack box e2e/groups/urbex.yaml
   commit_stack vpn e2e/network/urbex.yaml
+  commit_stack keep e2e/backups/urbex.yaml
 else
 podman network create --subnet "$NET.0/24" "$NETWORK" >/dev/null
 
@@ -259,6 +261,9 @@ commit_stack shop e2e/linked/urbex.yaml
 
 # A fourth stack, two applications grouped on one machine and one alone.
 commit_stack box e2e/groups/urbex.yaml
+
+# A fifth, whose data the backups' file layer copies.
+commit_stack keep e2e/backups/urbex.yaml
 
 # A fifth: an application joining another's network, on one machine.
 commit_stack vpn e2e/network/urbex.yaml
@@ -1212,6 +1217,124 @@ step restore-platform "restore platform: the forge, Komodo and Keycloak back to 
   urbex bootstrap >/tmp/bootstrap.log 2>&1 || { cat /tmp/bootstrap.log; fail "bootstrap with the file layer off failed"; }
   rm -f /work/pve-lxc-9000.json /work/pve-lxc-9001.json /work/pve-lxc-9003.json
   echo "ok: restore platform picks one run, says what it would do, then brings the forge, Komodo and Keycloak back to it; bootstrap pushes the newer GitOps commits back"'
+
+# The keep project on two machines, with the node's share in them (see
+# machine); the others' machines go, their addresses with them.
+prep_backups-projects() {
+  forget_project site site-web-prod
+  forget_project shop shop-db-prod shop-api-prod shop-web-prod
+  forget_project box box-pair-prod box-solo-prod
+  forget_project vpn vpn-net-prod
+  forget_project keep keep-db-prod keep-files-prod
+  # The addresses apply will give them: the lowest free from .210, in the
+  # manifest's order - on a platform kept from bootstrap-again hello's
+  # have never been taken.
+  python3 -c "
+import json, sys
+try:
+    entries = json.load(open(sys.argv[1]))[\"entries\"].values()
+except FileNotFoundError:
+    entries = []
+used = {int(e[\"ip\"].rsplit(\".\", 1)[1]) for e in entries}
+print(*[o for o in range(210, 250) if o not in used][:2])" "$WORK/gitops/state/allocations.json" >"$WORK/keep-octets"
+  read -r db files <"$WORK/keep-octets"
+  machine keep-db-prod "$db"
+  machine keep-files-prod "$files"
+  printf '%s\n' keep-db-prod keep-files-prod >>"$WORK/pve-containers.txt"
+  # The named volumes, mount points as Proxmox makes them (see the
+  # volumes step).
+  podman exec e2e-keep-db-prod sh -c 'mkdir -p /srv/volumes/db/data/lost+found && mount --bind /srv/volumes/db/data /srv/volumes/db/data'
+  podman exec e2e-keep-files-prod sh -c 'for v in data cache; do mkdir -p /srv/volumes/files/$v/lost+found && mount --bind /srv/volumes/files/$v /srv/volumes/files/$v; done'
+}
+step backups-projects "backups, the projects: a backup Stack on each LXC with data once the share is bound; volumes and dumps copied; urbex restore <env> puts them back" '
+  cd /work/keep
+  read -r DB FILES </work/keep-octets
+  on() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.$1 "$2"; }
+  psql_db() { on $DB "docker exec keep-db-prod-app-1 psql -U urbex -d keep -X -A -t -v ON_ERROR_STOP=1 -c \"$1\""; }
+  vmid() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"entries\"][sys.argv[2]][\"vmid\"])" /work/gitops/state/allocations.json "$1"; }
+  # The platform s file layer, on a share bound into its LXCs.
+  grep -q "^backups:" /work/gitops/urbex.platform.yaml ||
+    printf "storage:\n  shares:\n    nas:\n      path: /mnt/pve/e2e-nas\nbackups:\n  files:\n    target: share:nas/urbex\n" >>/work/gitops/urbex.platform.yaml
+  for v in 9000 9001 9003; do echo "{\"mp0\": \"/mnt/pve/e2e-nas,mp=/mnt/urbex-backup\"}" >/work/pve-lxc-$v.json; done
+  urbex bootstrap >/tmp/bootstrap.log 2>&1 || { cat /tmp/bootstrap.log; fail "bootstrap with the file layer failed"; }
+
+  # Until the share is bound into the project s LXCs, their backup Stacks
+  # wait, not the applications.
+  urbex apply prod >/tmp/apply.log 2>&1 || { cat /tmp/apply.log; fail "apply prod of keep failed"; }
+  for m in keep-db-prod keep-files-prod; do
+    v=$(vmid $m)
+    key=$(grep -o "pct set $v -mp[0-9]* /mnt/pve/e2e-nas,mp=/mnt/urbex-backup" /tmp/apply.log | grep -o "mp[0-9]*" | head -n 1)
+    [ -n "$key" ] || fail "no pct set binding the backups share into $m: $(grep -A3 "backups. share" /tmp/apply.log)"
+    [ -z "$(komodo_stack_state urbex-backup-$m)" ] || fail "urbex-backup-$m should wait for the share"
+    # The operator runs it.
+    python3 -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); c[sys.argv[2]]=\"/mnt/pve/e2e-nas,mp=/mnt/urbex-backup\"; json.dump(c, open(p, \"w\"))" /work/pve-lxc-$v.json $key
+  done
+  [ "$(komodo_stack_state keep-files-prod)" = running ] || fail "files runs all the same"
+  urbex apply prod >/tmp/apply.log 2>&1 || { cat /tmp/apply.log; fail "apply prod with the share bound failed"; }
+  grep -q "pct set" /tmp/apply.log && fail "nothing should wait for the share now: $(grep "pct set" /tmp/apply.log)"
+  for m in keep-db-prod keep-files-prod; do
+    [ "$(komodo_stack_state urbex-backup-$m)" = running ] || fail "urbex-backup-$m should run: $(komodo_stack_state urbex-backup-$m)"
+  done
+  komodo_variable URBEX_BACKUP_STACKS_KEEP_PROD | python3 -c "
+import json, sys
+s = {x[\"host\"]: x for x in json.load(sys.stdin)}
+assert sorted(s) == [\"keep-db-prod\", \"keep-files-prod\"], s
+assert s[\"keep-db-prod\"][\"excludes\"] == [\"/data/db/data/pgdata\"], s
+assert s[\"keep-files-prod\"][\"paths\"] == [\"/data/files/data\"], s
+assert s[\"keep-files-prod\"][\"before\"][0][\"stack\"] == \"keep-files-prod\", s
+" || fail "the environment s backup Stacks: $(komodo_variable URBEX_BACKUP_STACKS_KEEP_PROD)"
+
+  # The data of before the backup.
+  on $FILES "docker exec keep-files-prod-app-1 sh -c \"echo before >/data/keep; echo cached >/cache/c\""
+  psql_db "CREATE TABLE IF NOT EXISTS notes (v text); DELETE FROM notes; INSERT INTO notes VALUES ($(printf "\047before\047"))" >/dev/null || fail "could not write in db"
+  out=$(run_action urbex-backup)
+  case "$out" in ok*) ;; *) fail "backup run: $out" ;; esac
+  restic_ls() { on $DB "docker exec urbex-backup-restic-1 restic ls latest --host $1 --tag project:keep,env:prod"; }
+  restic_ls keep-db-prod | grep -qx "/data/db/data/urbex-dumps/keep.dump" || fail "the db s dump is not in the backup: $(restic_ls keep-db-prod)"
+  restic_ls keep-db-prod | grep -q "pgdata" && fail "the db s live files should stay out of the backup"
+  restic_ls keep-files-prod | grep -qx "/data/files/data/keep" || fail "files s volume is not in the backup: $(restic_ls keep-files-prod)"
+  restic_ls keep-files-prod | grep -qx "/data/files/data/flushed" || fail "backup.before should run before the copy"
+  restic_ls keep-files-prod | grep -q "cache" && fail "a volume with backup: false should stay out of the backup"
+  komodo_variable URBEX_BACKUP_STATE | python3 -c "
+import json, sys
+m = json.load(sys.stdin)[\"machines\"]
+assert all(m.get(h, {}).get(\"files\", {}).get(\"last\", 0) > 0 for h in [\"keep-db-prod\", \"keep-files-prod\"]), m
+" || fail "the backup state should have the project s machines: $(komodo_variable URBEX_BACKUP_STATE)"
+
+  # After the backup: changed, added.
+  on $FILES "docker exec keep-files-prod-app-1 sh -c \"echo after >/data/keep; echo new >/data/new\""
+  psql_db "INSERT INTO notes VALUES ($(printf "\047after\047"))" >/dev/null || fail "could not write in db"
+
+  urbex restore prod >/tmp/restore.log 2>&1 || { cat /tmp/restore.log; fail "restore prod without --yes failed"; }
+  grep -q "Run again with --yes" /tmp/restore.log && grep -q "^  db .*from their dumps, snapshot" /tmp/restore.log && grep -q "^  files .*its volumes, snapshot" /tmp/restore.log || fail "restore without --yes should say what it would do: $(cat /tmp/restore.log)"
+  [ "$(on $FILES "docker exec keep-files-prod-app-1 cat /data/keep")" = after ] || fail "nothing should be restored without --yes"
+
+  urbex restore prod --yes >/tmp/restore.log 2>&1 || { cat /tmp/restore.log; fail "restore prod failed"; }
+  grep -q "^Restored db, files" /tmp/restore.log || fail "restore should say it restored both: $(tail -5 /tmp/restore.log)"
+  [ "$(komodo_stack_state keep-files-prod)" = running ] || fail "files should run again: $(komodo_stack_state keep-files-prod)"
+  [ "$(on $FILES "docker exec keep-files-prod-app-1 cat /data/keep")" = before ] || fail "files s volume should be as of the backup"
+  on $FILES "docker exec keep-files-prod-app-1 test -e /data/new" && fail "a file added after the backup should be gone"
+  [ "$(on $FILES "docker exec keep-files-prod-app-1 cat /cache/c")" = cached ] || fail "a volume with backup: false should be left alone"
+  [ "$(psql_db "SELECT string_agg(v, $(printf "\047,\047")) FROM notes")" = before ] || fail "db should be as of the backup: $(psql_db "SELECT v FROM notes")"
+
+  # --app: one application only.
+  on $FILES "docker exec keep-files-prod-app-1 sh -c \"echo again >/data/keep\""
+  psql_db "INSERT INTO notes VALUES ($(printf "\047again\047"))" >/dev/null
+  urbex restore prod --app files --yes >/tmp/restore.log 2>&1 || { cat /tmp/restore.log; fail "restore prod --app files failed"; }
+  [ "$(on $FILES "docker exec keep-files-prod-app-1 cat /data/keep")" = before ] || fail "--app files should restore files"
+  [ "$(psql_db "SELECT count(*) FROM notes")" = 2 ] || fail "--app files should leave db alone"
+
+  # destroy takes the backup Stacks and the variable with the
+  # environment; the file layer off again, as the backups step leaves it.
+  urbex destroy prod --delete-data >/tmp/destroy.log 2>&1 || { cat /tmp/destroy.log; fail "destroy of keep failed"; }
+  for m in keep-db-prod keep-files-prod; do
+    [ -z "$(komodo_stack_state urbex-backup-$m)" ] || fail "urbex-backup-$m should be gone with the environment"
+  done
+  [ -z "$(komodo_variable URBEX_BACKUP_STACKS_KEEP_PROD)" ] || fail "the backup Stacks list should be gone"
+  sed -i "/^storage:/,\$d" /work/gitops/urbex.platform.yaml
+  urbex bootstrap >/tmp/bootstrap.log 2>&1 || { cat /tmp/bootstrap.log; fail "bootstrap with the file layer off failed"; }
+  rm -f /work/pve-lxc-9000.json /work/pve-lxc-9001.json /work/pve-lxc-9003.json
+  echo "ok: the project s backup Stacks wait for the share, copy its volumes after backup.before and its PostgreSQL as dumps, leave backup: false out; urbex restore <env> and --app put them back; destroy takes them"'
 
 if [ -n "$ONLY" ]; then
   [ "$RAN" -gt 0 ] || { echo "E2E_ONLY=$ONLY names no step: see e2e/README.md for their names" >&2; exit 1; }

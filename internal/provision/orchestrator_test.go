@@ -105,6 +105,10 @@ type fakeRollout struct {
 	pg map[string]*fakePG
 	// deployOrder are the services of every Deploy, in order.
 	deployOrder []string
+	// fileBackups is the file layer of the last SetupEnv's target;
+	// backupDeploys counts DeployBackups.
+	fileBackups   *rollout.FileBackups
+	backupDeploys int
 }
 
 func (f *fakeRollout) SetupProject(ctx context.Context, project string, services []manifest.Service) error {
@@ -127,8 +131,13 @@ func (f *fakeRollout) WriteEnv(t rollout.Target, repo envrepo.Repo) error {
 
 func (f *fakeRollout) SetupEnv(ctx context.Context, t rollout.Target, repo envrepo.Repo) error {
 	f.envSetups++
-	f.repo, f.services = &repo, t.Services
+	f.repo, f.services, f.fileBackups = &repo, t.Services, t.FileBackups
 	return f.WriteEnv(t, repo)
+}
+
+func (f *fakeRollout) DeployBackups(ctx context.Context, t rollout.Target) error {
+	f.backupDeploys++
+	return nil
 }
 
 func (f *fakeRollout) MissingImages(ctx context.Context, project string, services []manifest.Service, version string) ([]string, error) {

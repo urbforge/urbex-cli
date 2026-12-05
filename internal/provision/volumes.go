@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/urbforge/urbex-cli/internal/allocation"
+	"github.com/urbforge/urbex-cli/internal/bootstrap"
 	"github.com/urbforge/urbex-cli/internal/manifest"
 	"github.com/urbforge/urbex-cli/internal/proxmoxapi"
 	"github.com/urbforge/urbex-cli/internal/runner"
@@ -394,6 +395,11 @@ func (o *Orchestrator) mountVolumes(ctx context.Context, env string, allocations
 	// keys. Two maps: a share's key is mp<n>, a device's dev<n>.
 	plannedShares := map[int]map[string]string{}
 	planned := map[int]map[string]string{}
+	// The backups' share (backups.files.target share:<name>), bound into
+	// each LXC with data the file layer copies, as the platform's
+	// (urbforge/urbex-cli#123).
+	backupShare := o.backupSharePath()
+	o.backupShareWaiting = map[string]string{}
 	for _, svc := range o.Manifest.Services {
 		if len(svc.Volumes) == 0 && len(svc.Devices) == 0 {
 			continue
@@ -489,6 +495,31 @@ func (o *Orchestrator) mountVolumes(ctx context.Context, env string, allocations
 				command += ",ro=1"
 			}
 			missing = append(missing, notReady{service: svc.Name, command: command})
+		}
+		if backupShare != "" && len(svc.BackedUpVolumes()) > 0 {
+			// Not the application's to wait for: only its backup Stack
+			// waits. Bound but not mounted yet, it is mounted with the
+			// volumes below - an unmounted folder would get the copies.
+			target := bootstrap.BackupShareMount
+			mp, ok := at[target]
+			if ok && path.Clean(mp.Volume) == path.Clean(backupShare) {
+				if !slices.Contains(mounted, mp.Key) {
+					mounted = append(mounted, mp.Key)
+				}
+			} else {
+				key, isPlanned := plannedShares[vmid][target]
+				switch {
+				case isPlanned:
+				case ok:
+					key = mp.Key
+				default:
+					if key, err = free(); err != nil {
+						return nil, err
+					}
+				}
+				plannedShares[vmid][target] = key
+				o.backupShareWaiting[hostname] = fmt.Sprintf("pct set %d -%s %s,mp=%s", vmid, key, backupShare, target)
+			}
 		}
 		if planned[vmid] == nil {
 			planned[vmid] = map[string]string{}

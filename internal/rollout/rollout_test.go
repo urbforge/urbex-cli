@@ -383,8 +383,8 @@ func TestSetupEnv_KeepsTheGraphForTheReconciler(t *testing.T) {
 	if err := r.RemoveEnv(context.Background(), target); err != nil {
 		t.Fatal(err)
 	}
-	if len(k.deletedVariables) != 1 || k.deletedVariables[0] != "URBEX_GRAPH_SHOP_PROD" {
-		t.Errorf("RemoveEnv should delete the graph, deleted %v", k.deletedVariables)
+	if strings.Join(k.deletedVariables, ",") != "URBEX_GRAPH_SHOP_PROD,URBEX_BACKUP_STACKS_SHOP_PROD" {
+		t.Errorf("RemoveEnv should delete the graph and the backup Stacks' list, deleted %v", k.deletedVariables)
 	}
 }
 
@@ -545,10 +545,10 @@ func TestRemove_EnvThenServersThenProject(t *testing.T) {
 	if err := r.RemoveEnv(context.Background(), stagingTarget()); err != nil {
 		t.Fatalf("RemoveEnv: %v", err)
 	}
-	if strings.Join(k.destroyed, ",") != "my-app-api-staging,my-app-worker-staging,urbex-telemetry-my-app-api-staging,urbex-telemetry-my-app-worker-staging" {
+	if strings.Join(k.destroyed, ",") != "my-app-api-staging,my-app-worker-staging,urbex-telemetry-my-app-api-staging,urbex-backup-my-app-api-staging,urbex-telemetry-my-app-worker-staging,urbex-backup-my-app-worker-staging" {
 		t.Errorf("expected the stacks to be taken down first, got %v", k.destroyed)
 	}
-	if strings.Join(k.deleted, ",") != "Stack my-app-api-staging,Stack my-app-worker-staging,Stack urbex-telemetry-my-app-api-staging,Stack urbex-telemetry-my-app-worker-staging" {
+	if strings.Join(k.deleted, ",") != "Stack my-app-api-staging,Stack my-app-worker-staging,Stack urbex-telemetry-my-app-api-staging,Stack urbex-backup-my-app-api-staging,Stack urbex-telemetry-my-app-worker-staging,Stack urbex-backup-my-app-worker-staging" {
 		t.Errorf("unexpected deletions (servers and builds must outlive RemoveEnv): %v", k.deleted)
 	}
 	if len(g.hooks) != 1 {

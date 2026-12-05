@@ -53,9 +53,12 @@ type Service struct {
 	// container gets, e.g. /dev/net/tun for a VPN client: an LXC has
 	// them once the operator binds them with root@pam, as for a share;
 	// a VM has its own.
-	Devices     []string `yaml:"devices,omitempty"`
-	Port        int      `yaml:"port"`
-	Healthcheck string   `yaml:"healthcheck,omitempty"`
+	Devices []string `yaml:"devices,omitempty"`
+	// Backup is how the backups' file layer copies the application's
+	// named volumes (ADR-0036).
+	Backup      *Backup `yaml:"backup,omitempty"`
+	Port        int     `yaml:"port"`
+	Healthcheck string  `yaml:"healthcheck,omitempty"`
 	// ReadyWithin is how long the application may take to be ready after
 	// it starts ("90s", "5m"); "" is DefaultReadyWithin. See ReadySeconds.
 	ReadyWithin string `yaml:"ready_within,omitempty"`
@@ -204,6 +207,42 @@ type Volume struct {
 	Path     string `yaml:"path"`
 	Size     string `yaml:"size,omitempty"`
 	ReadOnly bool   `yaml:"readOnly,omitempty"`
+	// Backup false keeps a named volume out of the backups' file layer,
+	// e.g. a cache; nil or true copies it.
+	Backup *bool `yaml:"backup,omitempty"`
+}
+
+// Backup is an application's backup settings (ADR-0036).
+type Backup struct {
+	// Before runs in the application's container before its volumes are
+	// copied, e.g. a flush to disk.
+	Before string `yaml:"before,omitempty"`
+}
+
+// BackedUp reports whether the backups' file layer copies the volume: a
+// named volume unless it says backup: false; never a share.
+func (v Volume) BackedUp() bool {
+	return v.Share == "" && (v.Backup == nil || *v.Backup)
+}
+
+// BackupBefore is the command run before the application's volumes are
+// copied, or "".
+func (s Service) BackupBefore() string {
+	if s.Backup == nil {
+		return ""
+	}
+	return s.Backup.Before
+}
+
+// BackedUpVolumes are the named volumes the backups' file layer copies.
+func (s Service) BackedUpVolumes() []Volume {
+	var out []Volume
+	for _, v := range s.Volumes {
+		if v.BackedUp() {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // DefaultVolumeSize is a named volume's size when it declares none, as

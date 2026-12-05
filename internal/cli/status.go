@@ -293,7 +293,7 @@ func backupsSummary(cfg *platform.Config) string {
 		layers = append(layers, "the "+strings.Join(b.Proxmox.Machines, " and ")+" machines with vzdump to "+b.Proxmox.Storage)
 	}
 	if b.Files.Enabled() {
-		layers = append(layers, "the forge's, Komodo's and Keycloak's data with restic to "+b.Files.Target)
+		layers = append(layers, "the forge's, Komodo's and Keycloak's data and the projects' volumes and databases with restic to "+b.Files.Target)
 	}
 	if len(layers) == 0 {
 		return "none - nothing is backed up (backups in urbex.platform.yaml; urbex doctor says what's missing)"

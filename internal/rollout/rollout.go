@@ -150,6 +150,52 @@ type Target struct {
 	// Links, by service name, are the generated files and the wait of the
 	// services that provide or use something (ADR-0028).
 	Links map[string]*envrepo.Links
+	// FileBackups is the backups' file layer for the environment's LXCs
+	// (ADR-0036, urbforge/urbex-cli#123), read only by SetupEnv: nil when
+	// it doesn't run, and SetupEnv then removes the backup Stacks.
+	FileBackups *FileBackups
+}
+
+// FileBackups is what SetupEnv needs of the backups' file layer.
+type FileBackups struct {
+	// Environment is the backup Stacks' .env
+	// (bootstrap.BackupStackEnvironment).
+	Environment string
+	// Waiting are the LXCs that can't have a backup Stack yet: the
+	// backups' share isn't bound into them.
+	Waiting map[string]bool
+}
+
+// backupHost is an LXC of the target whose data the file layer copies.
+type backupHost struct {
+	host   string
+	mounts []bootstrap.BackupMount
+	before []bootstrap.BackupBefore
+}
+
+// backupHosts are the target's LXCs with named volumes the file layer
+// copies, and their applications' backup.before; a web frontend has none.
+func (t Target) backupHosts() []backupHost {
+	var out []backupHost
+	at := map[string]int{}
+	for _, svc := range t.Services {
+		mounts := bootstrap.ProjectBackupMounts([]manifest.Service{svc})
+		if svc.IsWeb() || len(mounts) == 0 {
+			continue
+		}
+		host := MachineName(t.Project, svc, t.Env)
+		i, ok := at[host]
+		if !ok {
+			i = len(out)
+			at[host] = i
+			out = append(out, backupHost{host: host})
+		}
+		out[i].mounts = append(out[i].mounts, mounts...)
+		if cmd := svc.BackupBefore(); cmd != "" {
+			out[i].before = append(out[i].before, bootstrap.BackupBefore{Stack: ResourceName(t.Project, svc.Name, t.Env), Service: "app", Command: cmd})
+		}
+	}
+	return out
 }
 
 // lxcs are the target's machines - all its services but a web frontend,
@@ -387,7 +433,97 @@ func (r *Rollout) SetupEnv(ctx context.Context, t Target, repo envrepo.Repo) err
 			return err
 		}
 	}
+	if err := r.setupBackups(ctx, t, repo); err != nil {
+		return err
+	}
 	return r.writeGraph(ctx, t)
+}
+
+// setupBackups gives each LXC of t with data its backup Stack - its
+// folder in the GitOps repo, the Komodo Stack, tagged for the backup
+// Action - and lists them in the environment's variable, which the
+// Action reads; without the file layer, or on an LXC that no longer has
+// data or waits for the share, it removes them.
+func (r *Rollout) setupBackups(ctx context.Context, t Target, repo envrepo.Repo) error {
+	var stacks []bootstrap.ProjectBackupStack
+	keep := map[string]bool{}
+	if t.FileBackups != nil {
+		for _, h := range t.backupHosts() {
+			if t.FileBackups.Waiting[h.host] {
+				continue
+			}
+			if err := bootstrap.WriteProjectBackup(repo.Path, h.host, t.Project, t.Env, h.mounts); err != nil {
+				return fmt.Errorf("writing the backup Stack of %s: %w", h.host, err)
+			}
+			name := bootstrap.ProjectBackupStackName(h.host)
+			if err := r.Komodo.EnsureStack(ctx, name, bootstrap.ProjectBackupStackConfig(h.host, t.FileBackups.Environment, r.Internal, r.Org)); err != nil {
+				return err
+			}
+			if err := r.Komodo.TagResource(ctx, "Stack", name, bootstrap.ProjectBackupTag, t.Project, t.Env); err != nil {
+				return err
+			}
+			keep[h.host] = true
+			stacks = append(stacks, bootstrap.NewProjectBackupStack(t.Project, t.Env, h.host, h.mounts, h.before))
+		}
+	}
+	variable := bootstrap.ProjectBackupVariable(t.Project, t.Env)
+	if len(stacks) == 0 {
+		if err := r.Komodo.DeleteVariable(ctx, variable); err != nil {
+			return err
+		}
+	} else {
+		value, err := bootstrap.ProjectBackupValue(stacks)
+		if err != nil {
+			return err
+		}
+		if err := r.Komodo.EnsureVariable(ctx, variable, value, false); err != nil {
+			return err
+		}
+	}
+	_, hosts := t.lxcs()
+	for _, host := range hosts {
+		if keep[host] {
+			continue
+		}
+		if err := bootstrap.RemoveProjectBackup(repo.Path, host); err != nil {
+			return err
+		}
+		if err := r.removeStack(ctx, bootstrap.ProjectBackupStackName(host)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeployBackups has Komodo deploy the backup Stacks setupBackups set up,
+// from the GitOps repo as pushed.
+func (r *Rollout) DeployBackups(ctx context.Context, t Target) error {
+	if t.FileBackups == nil {
+		return nil
+	}
+	for _, h := range t.backupHosts() {
+		if t.FileBackups.Waiting[h.host] {
+			continue
+		}
+		name := bootstrap.ProjectBackupStackName(h.host)
+		done, err := r.Komodo.DeployStack(ctx, name)
+		if err != nil {
+			return err
+		}
+		if !done.Success {
+			return fmt.Errorf("komodo could not deploy stack %s - %s", name, r.Komodo.ExplainFailure(ctx, done))
+		}
+	}
+	return nil
+}
+
+// removeStack takes a Stack's containers down and deletes it, if it
+// exists.
+func (r *Rollout) removeStack(ctx context.Context, name string) error {
+	if err := r.Komodo.DestroyStack(ctx, name); err != nil {
+		return err
+	}
+	return r.Komodo.DeleteResource(ctx, "Stack", name)
 }
 
 // writeGraph keeps the environment's graph of links where the reconciler
@@ -771,17 +907,17 @@ func (r *Rollout) RemoveEnv(ctx context.Context, t Target) error {
 		names = append(names, ResourceName(t.Project, svc.Name, t.Env))
 	}
 	for _, host := range t.TelemetryHosts() {
-		names = append(names, bootstrap.TelemetryStackName(host))
+		names = append(names, bootstrap.TelemetryStackName(host), bootstrap.ProjectBackupStackName(host))
 	}
-	// The reconciler first, so that it doesn't deploy what goes.
-	if err := r.Komodo.DeleteVariable(ctx, bootstrap.GraphVariable(t.Project, t.Env)); err != nil {
-		return err
-	}
-	for _, name := range names {
-		if err := r.Komodo.DestroyStack(ctx, name); err != nil {
+	// The reconciler and the backup Action first, so that they don't
+	// deploy or back up what goes.
+	for _, variable := range []string{bootstrap.GraphVariable(t.Project, t.Env), bootstrap.ProjectBackupVariable(t.Project, t.Env)} {
+		if err := r.Komodo.DeleteVariable(ctx, variable); err != nil {
 			return err
 		}
-		if err := r.Komodo.DeleteResource(ctx, "Stack", name); err != nil {
+	}
+	for _, name := range names {
+		if err := r.removeStack(ctx, name); err != nil {
 			return err
 		}
 	}

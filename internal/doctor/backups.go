@@ -168,7 +168,7 @@ func FilesBackupChecks(cfg *platform.Config, creds FilesCredentials, shareComman
 			"on the node, as root: "+strings.Join(shareCommands, "; ")+", then 'urbex bootstrap'")
 		return
 	}
-	add("file layer", OK, fmt.Sprintf("the forge's, Komodo's and Keycloak's data to %s every day at %s %s, keep %d daily, %d weekly, %d monthly",
+	add("file layer", OK, fmt.Sprintf("the forge's, Komodo's and Keycloak's data and the projects' volumes and databases to %s every day at %s %s, keep %d daily, %d weekly, %d monthly",
 		f.Target, b.Schedule, b.Timezone, f.Keep.Daily, f.Keep.Weekly, f.Keep.Monthly), "")
 	if creds.SecretsStored != "yes" {
 		add("backup secrets", Warn, "not confirmed stored off the platform: without the age key and backupPassword the backups can't be read",
