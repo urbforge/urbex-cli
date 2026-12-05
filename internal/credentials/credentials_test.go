@@ -266,3 +266,43 @@ func TestBackupCopy_LeavesOutTheMainTokens(t *testing.T) {
 		t.Error("BackupCopy changed the credentials")
 	}
 }
+
+func TestRestoreFrom_GeneratedFromTheCopyProvidedKept(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	// A new workspace: the new main tokens, the kept secrets, and a
+	// password an earlier bootstrap attempt generated.
+	c := &Credentials{ProxmoxToken: "pve-new", CloudflareToken: "cf-new", AgeKey: "AGE-SECRET-KEY-1X",
+		BackupPassword: "pw", ForgeAdminPassword: "forge-attempt"}
+	start := *c
+	if err := c.Update(func(target *Credentials) { *target = start }); err != nil {
+		t.Fatal(err)
+	}
+	old := &Credentials{CloudflareToken: "", ProxmoxBackupToken: "pve-backup", AgeKey: "AGE-SECRET-KEY-1X",
+		BackupPassword: "pw", ForgeAdminPassword: "forge-old", KomodoAPIKey: "key"}
+	data, err := old.BackupCopy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy, err := ParseCopy(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RestoreFrom(copy); err != nil {
+		t.Fatal(err)
+	}
+	onDisk, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []*Credentials{c, onDisk} {
+		if got.ProxmoxToken != "pve-new" || got.CloudflareToken != "cf-new" {
+			t.Errorf("the new main tokens should stay: %+v", got)
+		}
+		if got.ForgeAdminPassword != "forge-old" || got.KomodoAPIKey != "key" {
+			t.Errorf("the generated credentials should be the copy's: %+v", got)
+		}
+		if got.ProxmoxBackupToken != "pve-backup" {
+			t.Errorf("a supplied credential missing here should come from the copy: %+v", got)
+		}
+	}
+}

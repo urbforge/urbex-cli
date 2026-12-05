@@ -396,3 +396,31 @@ func (c *Credentials) ClearGenerated() error {
 		}
 	})
 }
+
+// ParseCopy reads a BackupCopy.
+func ParseCopy(data []byte) (*Credentials, error) {
+	var c Credentials
+	if err := yaml.Unmarshal(data, &c); err != nil {
+		return nil, fmt.Errorf("reading the credentials' copy: %w", err)
+	}
+	return &c, nil
+}
+
+// RestoreFrom puts a lost platform's credentials back, from its
+// BackupCopy, for urbex bootstrap --restore (urbforge/urbex-cli#123): the
+// generated ones are the copy's - the restored services know those -
+// and the ones the user supplies stay the user's when set, the new
+// Proxmox and Cloudflare tokens first, filled from the copy when not.
+// In memory and in ~/.urbex/credentials.yaml.
+func (c *Credentials) RestoreFrom(copy *Credentials) error {
+	return c.Update(func(target *Credentials) {
+		theirs := copy.fields()
+		for i, f := range target.fields() {
+			v := *theirs[i].ptr
+			if v == "" || (provided[f.env] && *f.ptr != "") {
+				continue
+			}
+			*f.ptr = v
+		}
+	})
+}

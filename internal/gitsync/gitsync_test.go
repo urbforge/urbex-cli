@@ -166,3 +166,82 @@ func divergedRepos(t *testing.T, configure func(dir string)) (mine, remote strin
 
 	return mine, remote
 }
+
+func TestAdopt_TakesTheRemoteKeepsTheNewPlatformsFiles(t *testing.T) {
+	ctx := context.Background()
+	write := func(dir, p, s string) {
+		t.Helper()
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(dir, p string) string {
+		data, _ := os.ReadFile(filepath.Join(dir, p))
+		return string(data)
+	}
+	// The restored forge: the lost platform's repo.
+	lost := t.TempDir()
+	write(lost, "environments/prod/demo/urbex.yaml", "project: demo\n")
+	write(lost, "terraform/base/terraform.tfstate", "old state")
+	write(lost, "old-only", "x")
+	if _, err := CommitAll(ctx, lost, "lost"); err != nil {
+		t.Fatal(err)
+	}
+	remote := t.TempDir()
+	git(ctx, remote, nil, "init", "-q", "--bare")
+	if err := Push(ctx, lost, remote, "token", "HEAD:refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	// The new platform's working copy, unrelated history.
+	dir := t.TempDir()
+	write(dir, "terraform/base/terraform.tfstate", "new state")
+	write(dir, "new-only", "y")
+	if _, err := CommitAll(ctx, dir, "new"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Adopt(ctx, dir, remote, "token", "main", []string{"terraform/base/terraform.tfstate", "missing"}); err != nil {
+		t.Fatalf("Adopt: %v", err)
+	}
+	if got := read(dir, "environments/prod/demo/urbex.yaml"); got != "project: demo\n" {
+		t.Errorf("the restored repo's files should be there: %q", got)
+	}
+	if got := read(dir, "terraform/base/terraform.tfstate"); got != "new state" {
+		t.Errorf("a kept file should be the new platform's: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new-only")); !os.IsNotExist(err) {
+		t.Error("the working copy's other files should be the restored repo's")
+	}
+	// What follows is a fast-forward of the restored history.
+	if _, err := CommitAll(ctx, dir, "kept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Push(ctx, dir, remote, "token", "HEAD:refs/heads/main"); err != nil {
+		t.Fatalf("push after Adopt should fast-forward: %v", err)
+	}
+}
+
+func TestClone_TakesTheRemoteBranch(t *testing.T) {
+	ctx := context.Background()
+	src := t.TempDir()
+	os.WriteFile(filepath.Join(src, "urbex.platform.yaml"), []byte("name: urbex\n"), 0o644)
+	if _, err := CommitAll(ctx, src, "lost"); err != nil {
+		t.Fatal(err)
+	}
+	remote := t.TempDir()
+	git(ctx, remote, nil, "init", "-q", "--bare")
+	if err := Push(ctx, src, remote, "token", "HEAD:refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := Clone(ctx, dir, remote, "token", "main"); err != nil {
+		t.Fatalf("Clone: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "urbex.platform.yaml")); string(data) != "name: urbex\n" {
+		t.Errorf("the branch's files should be there: %q", data)
+	}
+	if err := Clone(ctx, dir, remote, "token", "main"); err == nil {
+		t.Error("a second Clone into a repo should fail")
+	}
+}

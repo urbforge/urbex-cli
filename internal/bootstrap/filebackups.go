@@ -203,7 +203,11 @@ func (o *Orchestrator) fileBackupsReady(ctx context.Context) (bool, error) {
 	if err != nil || len(commands) == 0 {
 		return err == nil, err
 	}
-	fmt.Fprintf(o.Out, "The backups' share isn't bound into the platform's LXCs yet, and binding a folder of the node needs root@pam: on the node, as root, run\n  %s\nthen 'urbex bootstrap' again. Until then the file layer doesn't run.\n", strings.Join(commands, "\n  "))
+	again := "'urbex bootstrap' again. Until then the file layer doesn't run."
+	if o.restore != nil {
+		again = "'urbex bootstrap --restore' again, which goes on from there."
+	}
+	fmt.Fprintf(o.Out, "The backups' share isn't bound into the platform's LXCs yet, and binding a folder of the node needs root@pam: on the node, as root, run\n  %s\nthen %s\n", strings.Join(commands, "\n  "), again)
 	return false, nil
 }
 

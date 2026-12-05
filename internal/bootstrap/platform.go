@@ -199,6 +199,9 @@ type Clients struct {
 	// PullRepo updates a working copy from Gitea (used by Teardown); nil
 	// means the real one.
 	PullRepo func(ctx context.Context, dir, remoteURL, token string) error
+	// AdoptRepo makes a working copy the restored forge's repo (used by
+	// bootstrap --restore); nil means gitsync.Adopt.
+	AdoptRepo func(ctx context.Context, dir, remoteURL, token, branch string, keep []string) error
 	// Cloudflare builds the Cloudflare client; nil means the real one.
 	Cloudflare func(token, accountID, zoneID string) CloudflareAPI
 	// Technitium builds the Technitium client; nil means the real one.

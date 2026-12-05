@@ -140,7 +140,7 @@ func TestPlatform(t *testing.T) {
 	// Without --yes: lists, says what it would restore, restores nothing.
 	f := &fakeAnsible{snapshots: nights}
 	var out bytes.Buffer
-	if err := Platform(context.Background(), f, &out, opts); err != nil {
+	if _, err := Platform(context.Background(), f, &out, opts); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.vars) != 1 || f.vars[0]["restore_list_host"] != "urbex-gitea" || f.vars[0]["restic_share"] != "/mnt/urbex-backup" {
@@ -157,7 +157,7 @@ func TestPlatform(t *testing.T) {
 	opts.Yes = true
 	f = &fakeAnsible{snapshots: nights}
 	out.Reset()
-	if err := Platform(context.Background(), f, &out, opts); err != nil {
+	if _, err := Platform(context.Background(), f, &out, opts); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.vars) != 2 {
@@ -175,7 +175,7 @@ func TestPlatform(t *testing.T) {
 	opts.Services = []string{"keycloak"}
 	f = &fakeAnsible{snapshots: nights}
 	out.Reset()
-	if err := Platform(context.Background(), f, &out, opts); err != nil {
+	if _, err := Platform(context.Background(), f, &out, opts); err != nil {
 		t.Fatal(err)
 	}
 	if ids, _ := f.vars[1]["restore_snapshots"].(map[string]any); ids["keycloak"] != "c1-full" {
