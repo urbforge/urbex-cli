@@ -151,3 +151,12 @@ func TestProjectCommands_FitATerminalLine(t *testing.T) {
 		}
 	}
 }
+
+// On a new LXC the dumps' folder isn't there before the first dump: the
+// restore makes it before emptying it.
+func TestRestoreDumpsCommand_MakesTheFolderFirst(t *testing.T) {
+	c := RestoreDumpsCommand("abc", "/data/db/data")
+	if !strings.Contains(c, "mkdir -p /data/db/data/urbex-dumps; find /data/db/data/urbex-dumps") {
+		t.Errorf("the folder should be made before find: %s", c)
+	}
+}

@@ -99,9 +99,11 @@ func ParseTerminalSnapshots(output string) ([]Snapshot, error) {
 }
 
 // RestoreVolumeCommand empties a volume where the backup Stack mounts it
-// and restores it from a snapshot: what was added since goes too.
+// and restores it from a snapshot: what was added since goes too. The
+// folder may not be there yet - the dumps' folder of a database on a new
+// LXC, before its first dump (urbforge/urbex-cli#123).
 func RestoreVolumeCommand(snapshot, path string) string {
-	return fmt.Sprintf("(set -e; find %s -mindepth 1 -maxdepth 1 -exec rm -rf {} +; restic restore %s --target / --include %s)", path, snapshot, path)
+	return fmt.Sprintf("(set -e; mkdir -p %[2]s; find %[2]s -mindepth 1 -maxdepth 1 -exec rm -rf {} +; restic restore %[1]s --target / --include %[2]s)", snapshot, path)
 }
 
 // RestoreDumpsCommand puts a PostgreSQL's dumps back from a snapshot,
