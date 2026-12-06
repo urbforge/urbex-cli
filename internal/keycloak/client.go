@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,14 +25,23 @@ type Client struct {
 	// pollInterval is the pause between tries while waiting for
 	// Keycloak to answer.
 	pollInterval time.Duration
+	// realmWait is how long EnsureRealm waits for a realm whose creation
+	// got no answer to appear.
+	realmWait time.Duration
 }
 
 // New returns a Client for the Keycloak at baseURL (e.g.
 // http://192.168.1.203:8080), logging in as the master realm's admin.
 func New(baseURL, username, password string) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), username: username, password: password,
-		http: &http.Client{Timeout: 30 * time.Second}, pollInterval: 5 * time.Second}
+		http: &http.Client{Timeout: 30 * time.Second}, pollInterval: 5 * time.Second, realmWait: RealmCreateTimeout}
 }
+
+// RealmCreateTimeout is how long EnsureRealm waits for a realm to appear
+// when Keycloak didn't answer its creation: creating a realm is one of its
+// slowest admin calls, and on a busy node it can outlast the client's 30 s
+// timeout and still succeed (urbforge/urbex-cli#192).
+const RealmCreateTimeout = 5 * time.Minute
 
 // StartTimeout is how long Urbex waits for Keycloak to answer: its first
 // start, in development mode, builds before it serves anything, and took
@@ -110,6 +120,17 @@ func (c *Client) login(ctx context.Context) error {
 // errNotFound is a 404 from the admin API.
 var errNotFound = fmt.Errorf("not found")
 
+// statusError is an answer of the admin API that isn't a success, other than a 404.
+type statusError struct {
+	method, path, status string
+	code                 int
+	body                 string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("keycloak %s %s: %s %s", e.method, e.path, e.status, e.body)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
 	if c.token == "" {
 		if err := c.login(ctx); err != nil {
@@ -142,7 +163,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	if resp.StatusCode >= 300 {
 		data, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("keycloak %s %s: %s %s", method, path, resp.Status, strings.TrimSpace(string(data)))
+		return &statusError{method: method, path: path, status: resp.Status, code: resp.StatusCode, body: strings.TrimSpace(string(data))}
 	}
 	if out != nil {
 		return json.NewDecoder(resp.Body).Decode(out)
@@ -150,20 +171,55 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	return nil
 }
 
-// EnsureRealm creates the realm if it doesn't exist.
+// EnsureRealm creates the realm if it doesn't exist. When Keycloak gives
+// no clear answer to the creation (the client's timeout, a dropped
+// connection, a 5xx), the realm may still be created a moment later:
+// EnsureRealm then waits up to RealmCreateTimeout for it to appear. A 409
+// means the realm already exists.
 func (c *Client) EnsureRealm(ctx context.Context, realm, displayName string) error {
-	err := c.do(ctx, http.MethodGet, "/"+url.PathEscape(realm), nil, nil)
-	if err == nil {
-		return nil
-	}
-	if err != errNotFound {
+	exists, err := c.RealmExists(ctx, realm)
+	if err != nil || exists {
 		return err
 	}
 	body := map[string]any{"realm": realm, "displayName": displayName, "enabled": true}
-	if err := c.do(ctx, http.MethodPost, "", body, nil); err != nil {
-		return fmt.Errorf("creating realm %s: %w", realm, err)
+	err = c.do(ctx, http.MethodPost, "", body, nil)
+	if err == nil {
+		return nil
 	}
-	return nil
+	var se *statusError
+	if errors.As(err, &se) {
+		if se.code == http.StatusConflict {
+			return nil
+		}
+		if se.code < 500 {
+			return fmt.Errorf("creating realm %s: %w", realm, err)
+		}
+	}
+	return c.waitRealm(ctx, realm, err)
+}
+
+// waitRealm waits for a realm whose creation failed with cause to appear,
+// asking Keycloak every pollInterval until realmWait elapses.
+func (c *Client) waitRealm(ctx context.Context, realm string, cause error) error {
+	deadline := time.Now().Add(c.realmWait)
+	last := cause
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(c.pollInterval):
+		}
+		exists, err := c.RealmExists(ctx, realm)
+		if exists {
+			return nil
+		}
+		if err != nil {
+			last = err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("creating realm %s: keycloak didn't create it within %s (first: %v; last: %v): see its logs in Grafana or Komodo (Stack urbex-keycloak)", realm, c.realmWait, cause, last)
+		}
+	}
 }
 
 // RealmExists reports whether the realm exists.

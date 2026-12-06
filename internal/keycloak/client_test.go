@@ -70,3 +70,93 @@ func TestWaitReady_NotListeningYet(t *testing.T) {
 		t.Fatalf("WaitReady = %v, want a timeout", err)
 	}
 }
+
+// fakeRealms is a Keycloak whose realm creation answers with post, after
+// delay; the realm exists for GET once created is set.
+type fakeRealms struct {
+	delay   time.Duration
+	post    int
+	created atomic.Bool
+	posts   atomic.Int32
+	gets    atomic.Int32
+}
+
+func (f *fakeRealms) start(t *testing.T) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/realms/master/protocol/openid-connect/token":
+			w.Write([]byte(`{"access_token":"t"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/realms/shop-prod":
+			f.gets.Add(1)
+			if !f.created.Load() {
+				http.NotFound(w, r)
+				return
+			}
+			w.Write([]byte(`{"realm":"shop-prod"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/realms":
+			f.posts.Add(1)
+			if f.post < 300 {
+				f.created.Store(true)
+			}
+			time.Sleep(f.delay)
+			w.WriteHeader(f.post)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, "admin", "pw")
+	c.http.Timeout = 50 * time.Millisecond
+	c.pollInterval = 5 * time.Millisecond
+	c.realmWait = 200 * time.Millisecond
+	return c
+}
+
+func TestEnsureRealm_Created(t *testing.T) {
+	f := &fakeRealms{post: http.StatusCreated}
+	if err := f.start(t).EnsureRealm(context.Background(), "shop-prod", "shop"); err != nil {
+		t.Fatalf("EnsureRealm: %v", err)
+	}
+	if f.posts.Load() != 1 {
+		t.Errorf("%d POSTs, want 1", f.posts.Load())
+	}
+}
+
+func TestEnsureRealm_SlowCreationWaitsForTheRealm(t *testing.T) {
+	// Keycloak creates the realm but answers after the client's timeout
+	// (the nightly of 2026-12-06, urbforge/urbex-cli#192).
+	f := &fakeRealms{post: http.StatusCreated, delay: 150 * time.Millisecond}
+	if err := f.start(t).EnsureRealm(context.Background(), "shop-prod", "shop"); err != nil {
+		t.Fatalf("EnsureRealm = %v, want it to wait for the realm", err)
+	}
+	if f.posts.Load() != 1 || f.gets.Load() < 2 {
+		t.Errorf("%d POSTs (want 1), %d GETs (want the check and at least one poll)", f.posts.Load(), f.gets.Load())
+	}
+}
+
+func TestEnsureRealm_ConflictMeansItExists(t *testing.T) {
+	f := &fakeRealms{post: http.StatusConflict}
+	if err := f.start(t).EnsureRealm(context.Background(), "shop-prod", "shop"); err != nil {
+		t.Fatalf("EnsureRealm = %v, want a 409 taken as an existing realm", err)
+	}
+}
+
+func TestEnsureRealm_NeverCreated(t *testing.T) {
+	f := &fakeRealms{post: http.StatusGatewayTimeout}
+	err := f.start(t).EnsureRealm(context.Background(), "shop-prod", "shop")
+	if err == nil || !strings.Contains(err.Error(), "didn't create it within") || !strings.Contains(err.Error(), "urbex-keycloak") {
+		t.Fatalf("EnsureRealm = %v, want a clear error naming where to look", err)
+	}
+}
+
+func TestEnsureRealm_RefusedIsNotWaitedFor(t *testing.T) {
+	f := &fakeRealms{post: http.StatusBadRequest}
+	err := f.start(t).EnsureRealm(context.Background(), "shop-prod", "shop")
+	if err == nil || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("EnsureRealm = %v, want the 400 at once", err)
+	}
+	if f.gets.Load() != 1 {
+		t.Errorf("%d GETs, want only the first check", f.gets.Load())
+	}
+}
