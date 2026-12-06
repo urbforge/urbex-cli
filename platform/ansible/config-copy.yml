@@ -17,6 +17,15 @@
   vars:
     copy_files: [urbex.platform.yaml, urbex.credentials.age]
   tasks:
+    # Before the first backup run the repository's folder isn't there yet:
+    # restic init makes it, and accepts it made already.
+    - name: Make the repository's folder in the share
+      when: config_copy_share | default('') | length > 0
+      file:
+        path: "{{ config_copy_share }}"
+        state: directory
+        mode: "0700"
+
     - name: Into the share
       when: config_copy_share | default('') | length > 0
       copy:
