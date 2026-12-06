@@ -52,6 +52,7 @@ type Rollouter interface {
 	WriteEnv(t rollout.Target, repo envrepo.Repo) error
 	Deploy(ctx context.Context, t rollout.Target) error
 	DeployTelemetry(ctx context.Context, t rollout.Target) error
+	DeployBackups(ctx context.Context, t rollout.Target) error
 	Reconcile(ctx context.Context) error
 	BuildMain(ctx context.Context, project string) error
 	Releases(ctx context.Context, project string) ([]forge.Tag, error)
@@ -128,6 +129,10 @@ type Orchestrator struct {
 	// skipped are the applications apply leaves out of Komodo because
 	// what they keep isn't mounted yet, or they use one that is left out.
 	skipped map[string]bool
+	// backupShareWaiting are, by LXC, the operator's pct set commands
+	// that bind the backups' share into the LXCs with data that don't
+	// have it yet (mountVolumes): no backup Stack on them until then.
+	backupShareWaiting map[string]string
 	// linkPlan is what linkedTarget worked out: the applications'
 	// generated variables, their passwords among them.
 	linkPlan links.Plan
@@ -319,6 +324,7 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return err
 	}
+	target.FileBackups = o.fileBackups(opts.Env)
 	if err := o.Rollout.SetupEnv(ctx, target, repo); err != nil {
 		return err
 	}
@@ -338,6 +344,9 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 	// The LXCs' telemetry agents, from the folders just pushed (ADR-0027).
 	o.Progress.Begin(PhaseAgents)
 	if err := o.Rollout.DeployTelemetry(ctx, target); err != nil {
+		return err
+	}
+	if err := o.Rollout.DeployBackups(ctx, target); err != nil {
 		return err
 	}
 	o.Progress.Begin(PhasePublish)

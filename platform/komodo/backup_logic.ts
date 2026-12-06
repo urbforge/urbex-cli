@@ -44,6 +44,19 @@ export interface FileStack {
   paths: string[];
   /** Writes credentials.yaml's backup copy ($URBEX_CREDENTIALS, base64) first. */
   credentials?: boolean;
+  /** What restic leaves out of the paths: a project PostgreSQL's data directory. */
+  excludes?: string[];
+  /** The snapshots' tags; the platform's tag when absent. A project's: project, project:<name>, env:<env>. */
+  tags?: string[];
+  /** The applications' backup.before, run in their Stacks before restic (urbforge/urbex-cli#123). */
+  before?: Before[];
+}
+
+/** An application's backup.before: a command run in its Stack's service before its volumes are copied. */
+export interface Before {
+  stack: string;
+  service: string;
+  command: string;
 }
 
 /** A machine as /cluster/resources?type=vm lists it. */
@@ -171,12 +184,13 @@ export function dumpsPlatform(cfg: BackupConfig): boolean {
 
 /**
  * The dumps of a configuration: the platform's (dumpsPlatform), the
- * projects' when the Proxmox layer backs up their machines.
+ * projects' when the Proxmox layer backs up their machines or the file
+ * layer runs - it copies their dumps, never a PostgreSQL's live files.
  */
 export function dumps(cfg: BackupConfig, projects: Dump[]): Dump[] {
   return [
     ...(dumpsPlatform(cfg) ? PLATFORM_DUMPS : []),
-    ...(cfg.proxmox && cfg.machines.includes("projects") ? projects : []),
+    ...((cfg.proxmox && cfg.machines.includes("projects")) || cfg.files !== null ? projects : []),
   ];
 }
 
@@ -216,8 +230,92 @@ export function dumpCommand(d: Dump): string {
 // The repository, its password and the bucket's key are in the
 // container's environment (RESTIC_*, AWS_*), never on a command line.
 
-/** The tag of the platform's snapshots: the projects' get their own (#123). */
+/** The tag of the platform's snapshots. */
 export const PLATFORM_SNAPSHOT_TAG = "platform";
+
+/** The tag of every project's snapshots (bootstrap.ProjectSnapshotTag), next to project:<name> and env:<env>. */
+export const PROJECT_SNAPSHOT_TAG = "project";
+
+/** The tags of a Stack's snapshots: its own, or the platform's. */
+export function snapshotTags(s: FileStack): string[] {
+  return s.tags && s.tags.length > 0 ? s.tags : [PLATFORM_SNAPSHOT_TAG];
+}
+
+// The projects' backup Stacks (urbforge/urbex-cli#123): urbex apply puts
+// one on each LXC of a project with data, named urbex-backup-<LXC>,
+// tagged backup, the project and the environment, and lists each
+// environment's in a variable, URBEX_BACKUP_STACKS_<PROJECT>_<ENV>: what
+// they copy, their tags and the commands to run before.
+
+/** The Komodo tag of the projects' backup Stacks (bootstrap.ProjectBackupTag). */
+export const PROJECT_BACKUP_TAG = "backup";
+
+/** The prefix of every backup Stack's name (bootstrap.FileBackupStackPrefix). */
+export const BACKUP_STACK_PREFIX = "urbex-backup-";
+
+/** The variable of an environment's backup Stacks (bootstrap.ProjectBackupVariable). */
+export function projectBackupVariable(project: string, env: string): string {
+  return "URBEX_BACKUP_STACKS_" + `${project}_${env}`.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+}
+
+/**
+ * The variables of the environments that have backup Stacks, read by name
+ * as the reconciler reads the graphs (urbforge/urbex-cli#55): a Stack
+ * tagged backup, named urbex-backup-<LXC>, whose LXC's name the project
+ * and the environment among its tags frame (<project>-...-<env>).
+ */
+export function projectBackupVariables(stacks: { name: string; tags: string[] }[], tagNames: Record<string, string>): string[] {
+  const names = new Set<string>();
+  for (const s of stacks) {
+    const tags = s.tags.map((id) => tagNames[id]).filter((t): t is string => Boolean(t));
+    if (!tags.includes(PROJECT_BACKUP_TAG) || !s.name.startsWith(BACKUP_STACK_PREFIX)) continue;
+    const host = s.name.slice(BACKUP_STACK_PREFIX.length);
+    for (const project of tags) {
+      for (const env of tags) {
+        if (project !== env && host.length > project.length + env.length + 1 &&
+          host.startsWith(`${project}-`) && host.endsWith(`-${env}`)) {
+          names.add(projectBackupVariable(project, env));
+        }
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+/**
+ * An environment's backup Stacks from its variable's value; undefined for a
+ * value that isn't a list of them, so that a broken variable fails only
+ * its environment (the run reports it).
+ */
+export function parseProjectStacks(text: string): FileStack[] | undefined {
+  let v: any;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(v)) return undefined;
+  const ok = (x: any) => typeof x === "string" && x.length > 0;
+  const stacks: FileStack[] = [];
+  for (const s of v) {
+    if (!s || !ok(s.stack) || !ok(s.host) || !Array.isArray(s.paths) || !s.paths.every(ok)) return undefined;
+    stacks.push({
+      stack: s.stack, host: s.host, paths: s.paths,
+      excludes: Array.isArray(s.excludes) ? s.excludes.filter(ok) : [],
+      tags: Array.isArray(s.tags) && s.tags.every(ok) && s.tags.length > 0 ? s.tags : [PROJECT_SNAPSHOT_TAG],
+      before: Array.isArray(s.before) ? s.before.filter((b: any) => b && ok(b.stack) && ok(b.service) && ok(b.command)) : [],
+    });
+  }
+  return stacks;
+}
+
+/**
+ * A word for the terminal's sh, quoted unless it is only letters, digits
+ * and . _ : / - (urbex.yaml's names, the paths built from them).
+ */
+export function shq(v: string): string {
+  return /^[A-Za-z0-9._:\/-]+$/.test(v) ? v : `'${v.replace(/'/g, `'"'"'`)}'`;
+}
 
 /** Where the Komodo backup Stack writes credentials.yaml's copy (a tmpfs). */
 export const CREDENTIALS_FILE = "/data/credentials/credentials.yaml";
@@ -232,8 +330,19 @@ export function resticBackupCommand(s: FileStack): string {
     ? `[ -n "$URBEX_CREDENTIALS" ] || { echo "no URBEX_CREDENTIALS: run urbex bootstrap" >&2; exit 1; }; ` +
       `printf '%s' "$URBEX_CREDENTIALS" | base64 -d > ${CREDENTIALS_FILE}; `
     : "";
+  const tags = snapshotTags(s).map((t) => ` --tag ${shq(t)}`).join("");
+  const excludes = (s.excludes ?? []).map((e) => ` --exclude ${shq(e)}`).join("");
   return `(set -e; ${credentials}restic cat config >/dev/null 2>&1 || restic init; ` +
-    `restic backup --host ${s.host} --tag ${PLATFORM_SNAPSHOT_TAG} ${s.paths.join(" ")})`;
+    `restic backup --host ${s.host}${tags}${excludes} ${s.paths.map(shq).join(" ")})`;
+}
+
+/**
+ * An application's backup.before, in its container: through sh, so that
+ * the command is one line whatever it is - its quotes kept - and fails
+ * with its code.
+ */
+export function beforeCommand(b: Before): string {
+  return `(sh -c ${shq(b.command)})`;
 }
 
 /**
@@ -274,7 +383,7 @@ export function maintenance(date: Date): Maintenance {
  * which would limit it to that Stack's host.
  */
 export function resticForgetCommand(keep: FilesConfig["keep"], prune: boolean): string {
-  return `(set -e; restic forget --tag ${PLATFORM_SNAPSHOT_TAG} --group-by host,tags ` +
+  return `(set -e; restic forget --tag ${PLATFORM_SNAPSHOT_TAG} --tag ${PROJECT_SNAPSHOT_TAG} --group-by host,tags ` +
     `--keep-daily ${keep.daily} --keep-weekly ${keep.weekly} --keep-monthly ${keep.monthly}${prune ? " --prune" : ""})`;
 }
 
@@ -342,9 +451,9 @@ export function proxmoxLatest(content: { ctime?: number; size?: number }[]): Lat
   return latest;
 }
 
-/** Lists a host's last snapshot of the platform's, as JSON. */
-export function resticLatestCommand(host: string): string {
-  return `(set -e; restic snapshots --json --latest 1 --host ${host} --tag ${PLATFORM_SNAPSHOT_TAG})`;
+/** Lists a Stack's host's last snapshot, as JSON: the platform's, or the project's. */
+export function resticLatestCommand(s: FileStack): string {
+  return `(set -e; restic snapshots --json --latest 1 --host ${s.host} --tag ${shq(snapshotTags(s)[0])})`;
 }
 
 /**

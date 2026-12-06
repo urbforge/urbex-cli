@@ -140,11 +140,12 @@
               "share": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,38}[a-z0-9]$" },
               "path": { "type": "string", "pattern": "^/." },
               "size": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$", "default": "10Gi" },
-              "readOnly": { "type": "boolean", "default": false }
+              "readOnly": { "type": "boolean", "default": false },
+              "backup": { "type": "boolean", "default": true, "description": "Whether the backups' file layer copies this named volume (ADR-0036): false for what can be rebuilt, e.g. a cache. A PostgreSQL's volume is copied as its dumps, never as its live files." }
             },
             "oneOf": [
               { "required": ["name"], "not": { "anyOf": [{ "required": ["share"] }, { "required": ["readOnly"] }] } },
-              { "required": ["share"], "not": { "anyOf": [{ "required": ["name"] }, { "required": ["size"] }] } }
+              { "required": ["share"], "not": { "anyOf": [{ "required": ["name"] }, { "required": ["size"] }, { "required": ["backup"] }] } }
             ]
           }
         },
@@ -153,6 +154,14 @@
           "description": "Device files of the Proxmox node the application's container gets, e.g. /dev/net/tun for a VPN client. An LXC gets them once the operator binds them as root@pam: urbex apply prints the pct set command and deploys the application only then, as for a share; urbex doctor checks them. A VM (machine: vm) has /dev/net/tun of its own.",
           "items": { "type": "string", "pattern": "^/dev/[A-Za-z0-9._/-]+$" },
           "uniqueItems": true
+        },
+        "backup": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How the backups' file layer copies the application's named volumes (ADR-0036).",
+          "properties": {
+            "before": { "type": "string", "minLength": 1, "description": "A command run in the application's container before its volumes are copied, e.g. a flush to disk. If it fails, the run reports it and copies the volumes anyway." }
+          }
         },
         "dockerfile": {
           "type": "string",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -63,6 +64,12 @@ func Runs(snaps []Snapshot, hostname func(service string) string) []Run {
 	for _, s := range PlatformServices {
 		service[hostname(s)] = s
 	}
+	return runsBy(snaps, service)
+}
+
+// runsBy groups the snapshots of the hosts in service into runs, each
+// snapshot under its host's key.
+func runsBy(snaps []Snapshot, service map[string]string) []Run {
 	var ours []Snapshot
 	for _, s := range snaps {
 		if _, ok := service[s.Hostname]; ok {
@@ -85,6 +92,11 @@ func Runs(snaps []Snapshot, hostname func(service string) string) []Run {
 // PickRun returns the newest run at or before at (zero: the newest) that
 // has a snapshot of each of services.
 func PickRun(runs []Run, services []string, at time.Time) (Run, error) {
+	return pickRun(runs, services, at, "the platform")
+}
+
+// pickRun is PickRun for what's in the runs, named what in its errors.
+func pickRun(runs []Run, services []string, at time.Time, what string) (Run, error) {
 	for i := len(runs) - 1; i >= 0; i-- {
 		r := runs[i]
 		if !at.IsZero() && r.Time.After(at) {
@@ -95,16 +107,11 @@ func PickRun(runs []Run, services []string, at time.Time) (Run, error) {
 		}
 	}
 	if len(runs) == 0 {
-		return Run{}, fmt.Errorf("no snapshot of the platform in the backups' repository: has the file layer run yet?")
+		return Run{}, fmt.Errorf("no snapshot of %s in the backups' repository: has the file layer run yet?", what)
 	}
 	var seen []string
 	for _, r := range runs {
-		var have []string
-		for _, s := range PlatformServices {
-			if _, ok := r.Snapshots[s]; ok {
-				have = append(have, s)
-			}
-		}
+		have := slices.Sorted(maps.Keys(r.Snapshots))
 		seen = append(seen, fmt.Sprintf("%s (%s)", r.Time.Local().Format("2006-01-02 15:04"), strings.Join(have, ", ")))
 	}
 	when := ""

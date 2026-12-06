@@ -9,6 +9,11 @@ import {
   proxmoxLatest,
   resticLatest,
   resticLatestCommand,
+  beforeCommand,
+  parseProjectStacks,
+  projectBackupVariable,
+  projectBackupVariables,
+  shq,
   dumpCommand,
   dumps,
   dumpsPlatform,
@@ -142,12 +147,13 @@ Deno.test("the retention, one machine at a time, with what the token has", () =>
   ]), ["pbs:backup/ct/9001/2026-11-20T01:00:00Z"], "only what is marked remove");
 });
 
-// The file layer (urbforge/urbex-cli#122): the platform's dumps run for it
-// even when the Proxmox layer is off or skips the platform; the projects'
-// only for the Proxmox layer, until the file layer copies their data (#123).
+// The file layer (urbforge/urbex-cli#122, #123): the platform's dumps run
+// for it even when the Proxmox layer is off or skips the platform; the
+// projects' too - it copies their dumps.
 Deno.test("dumps for the file layer", () => {
   const projects = [{ stack: "shop-db-prod", service: "app", kind: "postgres" as const }];
-  eq(dumps(cfg({ proxmox: false, files }), projects).map((d) => d.stack), ["urbex-gitea", "urbex-keycloak"], "files only");
+  eq(dumps(cfg({ proxmox: false, files }), projects).map((d) => d.stack), ["urbex-gitea", "urbex-keycloak", "shop-db-prod"], "files only");
+  eq(dumps(cfg({ proxmox: false }), projects).map((d) => d.stack), [], "neither layer: no dump");
   eq(dumps(cfg({ machines: ["projects"], files }), projects).map((d) => d.stack), ["urbex-gitea", "urbex-keycloak", "shop-db-prod"], "proxmox projects + files");
   assert(!dumpsPlatform(cfg({ proxmox: false })), "neither layer: no platform dump");
   assert(dumpsPlatform(cfg({ proxmox: false, files })), "files: the platform's dumps");
@@ -157,7 +163,7 @@ Deno.test("restic commands", () => {
   const backup = resticBackupCommand(files.stacks[0]);
   eq(backup, "(set -e; restic cat config >/dev/null 2>&1 || restic init; restic backup --host urbex-gitea --tag platform /data/gitea)", "backup");
   eq(resticForgetCommand(files.keep, false),
-    "(set -e; restic forget --tag platform --group-by host,tags --keep-daily 7 --keep-weekly 4 --keep-monthly 6)", "forget");
+    "(set -e; restic forget --tag platform --tag project --group-by host,tags --keep-daily 7 --keep-weekly 4 --keep-monthly 6)", "forget");
   assert(resticForgetCommand(files.keep, true).endsWith(" --prune)"), "forget with prune");
   const withCredentials = resticBackupCommand({ stack: "urbex-backup-komodo", host: "urbex-komodo", paths: ["/data/komodo", "/data/credentials"], credentials: true });
   assert(withCredentials.includes(`printf '%s' "$URBEX_CREDENTIALS" | base64 -d > /data/credentials/credentials.yaml; restic cat config`),
@@ -189,7 +195,9 @@ Deno.test("monitoring: the newest backup on the storage, none without one", () =
 });
 
 Deno.test("monitoring: the newest restic snapshot, through a terminal's noise", () => {
-  eq(resticLatestCommand("urbex-gitea"), "(set -e; restic snapshots --json --latest 1 --host urbex-gitea --tag platform)", "command");
+  eq(resticLatestCommand(files.stacks[0]), "(set -e; restic snapshots --json --latest 1 --host urbex-gitea --tag platform)", "command");
+  eq(resticLatestCommand({ stack: "urbex-backup-shop-db-prod", host: "shop-db-prod", paths: ["/data/db/data"], tags: ["project", "project:shop", "env:prod"] }),
+    "(set -e; restic snapshots --json --latest 1 --host shop-db-prod --tag project)", "a project's");
   const out = "\x1b[?2004h$ (set -e; ...)\r\n" +
     JSON.stringify([
       { time: "2026-12-01T03:00:05.5Z", hostname: "urbex-gitea", summary: { total_bytes_processed: 1234 } },
@@ -256,4 +264,50 @@ Deno.test("monitoring: the metrics, by machine and layer, and the last run", () 
   assert(text.includes("# TYPE urbex_backup_last_run_success gauge\n"), "typed");
   assert(text.endsWith("\n"), "ends with a newline");
   eq(backupMetrics({ machines: {} }), "", "nothing yet");
+});
+
+// The projects' backup Stacks (urbforge/urbex-cli#123).
+Deno.test("projects: the environments' variables, from the backup Stacks' tags", () => {
+  eq(projectBackupVariable("my-shop", "prod"), "URBEX_BACKUP_STACKS_MY_SHOP_PROD", "as bootstrap.ProjectBackupVariable");
+  const tags = { t1: "backup", t2: "my-shop", t3: "prod", t4: "staging", t5: "app" };
+  const stacks = [
+    { name: "urbex-backup-my-shop-db-prod", tags: ["t1", "t2", "t3"] },
+    { name: "urbex-backup-my-shop-web-staging", tags: ["t1", "t2", "t4"] },
+    { name: "urbex-backup-my-shop-api-prod", tags: ["t1", "t2", "t3"] },
+    { name: "urbex-backup-gitea", tags: ["t5"] },
+    { name: "my-shop-db-prod", tags: ["t2", "t3"] },
+    { name: "urbex-backup-other-db-prod", tags: ["t1", "t2", "t3"] },
+  ];
+  eq(projectBackupVariables(stacks, tags), ["URBEX_BACKUP_STACKS_MY_SHOP_PROD", "URBEX_BACKUP_STACKS_MY_SHOP_STAGING"],
+    "one per environment; not the platform's, not an app's Stack, not a name its tags don't frame");
+});
+
+Deno.test("projects: an environment's Stacks from its variable", () => {
+  const value = JSON.stringify([{
+    stack: "urbex-backup-shop-db-prod", host: "shop-db-prod", paths: ["/data/db/data"], excludes: ["/data/db/data/pgdata"],
+    tags: ["project", "project:shop", "env:prod"], before: [{ stack: "shop-db-prod", service: "app", command: "sync" }],
+  }]);
+  eq(parseProjectStacks(value), [{
+    stack: "urbex-backup-shop-db-prod", host: "shop-db-prod", paths: ["/data/db/data"], excludes: ["/data/db/data/pgdata"],
+    tags: ["project", "project:shop", "env:prod"], before: [{ stack: "shop-db-prod", service: "app", command: "sync" }],
+  }], "as written");
+  eq(parseProjectStacks(JSON.stringify([{ stack: "s", host: "h", paths: ["/data/a/b"] }])),
+    [{ stack: "s", host: "h", paths: ["/data/a/b"], excludes: [], tags: ["project"], before: [] }], "defaults");
+  eq(parseProjectStacks("not json"), undefined, "not JSON");
+  eq(parseProjectStacks("{}"), undefined, "not a list");
+  eq(parseProjectStacks(JSON.stringify([{ stack: "s", paths: [] }])), undefined, "no host");
+});
+
+Deno.test("projects: restic and backup.before commands", () => {
+  const s = {
+    stack: "urbex-backup-shop-db-prod", host: "shop-db-prod", paths: ["/data/db/data", "/data/api/uploads"],
+    excludes: ["/data/db/data/pgdata"], tags: ["project", "project:shop", "env:prod"],
+  };
+  eq(resticBackupCommand(s),
+    "(set -e; restic cat config >/dev/null 2>&1 || restic init; restic backup --host shop-db-prod --tag project --tag project:shop --tag env:prod " +
+      "--exclude /data/db/data/pgdata /data/db/data /data/api/uploads)", "tags, excludes, paths");
+  eq(shq("it's a b"), `'it'"'"'s a b'`, "quoted");
+  eq(beforeCommand({ stack: "shop-api-prod", service: "app", command: `redis-cli save && echo "done"` }),
+    `(sh -c 'redis-cli save && echo "done"')`, "one line, quotes kept");
+  assert(!resticBackupCommand(s).includes("[" + "["), "no Komodo interpolation");
 });

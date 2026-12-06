@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // exitCodeMark is the line Periphery prints after a command run on a
@@ -27,6 +28,15 @@ type StackShell struct {
 	// name is the Terminal's.
 	name    string
 	started bool
+	// timeout bounds each command; 0 is the client's (a minute).
+	timeout time.Duration
+}
+
+// WithTimeout lets each command run up to d, for a long one (a restore
+// of a volume); the context still ends it sooner.
+func (s *StackShell) WithTimeout(d time.Duration) *StackShell {
+	s.timeout = d
+	return s
 }
 
 // Shell is a shell in the container of the Stack's compose service
@@ -66,7 +76,11 @@ func (s *StackShell) Run(ctx context.Context, command string) (string, int, erro
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Api-Key", s.c.apiKey)
 	req.Header.Set("X-Api-Secret", s.c.apiSecret)
-	resp, err := s.c.http.Do(req)
+	client := s.c.http
+	if s.timeout > 0 {
+		client = &http.Client{Transport: s.c.http.Transport, Timeout: s.timeout}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", 0, fmt.Errorf("running a command in %s: %w", s.stack, err)
 	}
