@@ -93,10 +93,14 @@ func stackImages(dir string) []string {
 }
 
 // TemplateVersion identifies what a template built now would hold: the
-// Debian template it starts from, the Komodo and agent versions, and the
-// files that build it.
+// Debian template it starts from, the Komodo and agent versions, the
+// files that build it, and the SSH key in its root's authorized_keys -
+// the only one its clones get (Proxmox takes keys only when it creates
+// an LXC from a container template). A new key - a new workspace after
+// a full loss (urbforge/urbex-cli#123), a rotated one - builds a new
+// template, or Ansible couldn't reach the new LXCs.
 func TemplateVersion(cfg *platform.Config) string {
-	return templateHash(cfg.Proxmox.LXCTemplate, templateFiles)
+	return templateHash(cfg.Proxmox.LXCTemplate+"\n"+strings.TrimSpace(cfg.Proxmox.SSHPublicKey), templateFiles)
 }
 
 // templateHash identifies a template built from source (the Debian

@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,21 @@ func (o *Orchestrator) setupDNS(ctx context.Context, clients Clients, ep Endpoin
 		build = func(u, t string) TechnitiumAPI { return technitium.New(u, t) }
 	}
 	creds := o.Credentials
-	if creds.TechnitiumToken == "" {
+	zone := o.Config.InternalZone()
+	// A token this Technitium doesn't know - the lost platform's, after
+	// bootstrap --restore (Technitium's data isn't backed up: bootstrap
+	// writes it all again), or one deleted - is replaced by a new one.
+	var dns TechnitiumAPI
+	if creds.TechnitiumToken != "" {
+		dns = build(ep.TechnitiumURL, creds.TechnitiumToken)
+		if err := dns.EnsureZone(ctx, zone); errors.Is(err, technitium.ErrInvalidToken) {
+			fmt.Fprintln(o.Out, "Technitium doesn't know the stored API token: minting a new one.")
+			dns = nil
+		} else if err != nil {
+			return err
+		}
+	}
+	if dns == nil {
 		token, err := build(ep.TechnitiumURL, "").CreateToken(ctx, TechnitiumAdminUser, creds.TechnitiumAdminPassword, "urbex-cli")
 		if err != nil {
 			return err
@@ -48,11 +63,10 @@ func (o *Orchestrator) setupDNS(ctx context.Context, clients Clients, ep Endpoin
 		if err := creds.Update(func(c *credentials.Credentials) { c.TechnitiumToken = token }); err != nil {
 			return fmt.Errorf("saving technitium token: %w", err)
 		}
-	}
-	dns := build(ep.TechnitiumURL, creds.TechnitiumToken)
-	zone := o.Config.InternalZone()
-	if err := dns.EnsureZone(ctx, zone); err != nil {
-		return err
+		dns = build(ep.TechnitiumURL, creds.TechnitiumToken)
+		if err := dns.EnsureZone(ctx, zone); err != nil {
+			return err
+		}
 	}
 	if err := dns.SetForwarders(ctx, o.Config.DNSForwarders()); err != nil {
 		return err

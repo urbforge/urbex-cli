@@ -209,6 +209,11 @@ func TestTemplateVersion(t *testing.T) {
 	if TemplateVersion(cfg) == v {
 		t.Error("a new Debian template must change the version")
 	}
+	v = TemplateVersion(cfg)
+	cfg.Proxmox.SSHPublicKey = "ssh-ed25519 AAAAnew urbex"
+	if TemplateVersion(cfg) == v {
+		t.Error("a new SSH key must change the version: the clones get only the template's")
+	}
 }
 
 // Keycloak's Stack builds its image: the base image is pulled with the

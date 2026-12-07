@@ -179,17 +179,28 @@ type PlatformOptions struct {
 	// GitOpsRepoPath is the operator's working copy, named in the next
 	// steps.
 	GitOpsRepoPath string
+	// Require are the services the run must have, Services when empty:
+	// urbex bootstrap --restore restores the forge and Komodo first, and
+	// Keycloak from the same run once it runs.
+	Require []string
+	// InBootstrap leaves out the next steps: bootstrap takes them.
+	InBootstrap bool
 }
 
 // Platform restores the platform's data from the file layer: it lists
-// the snapshots, picks the run, and - with o.Yes - restores it.
-func Platform(ctx context.Context, run runner.CommandRunner, out io.Writer, o PlatformOptions) error {
+// the snapshots, picks the run, and - with o.Yes - restores it. It
+// returns the run.
+func Platform(ctx context.Context, run runner.CommandRunner, out io.Writer, o PlatformOptions) (Run, error) {
 	if len(o.Services) == 0 {
-		return fmt.Errorf("nothing to restore")
+		return Run{}, fmt.Errorf("nothing to restore")
+	}
+	require := o.Require
+	if len(require) == 0 {
+		require = o.Services
 	}
 	list, err := os.CreateTemp("", "urbex-restore-snapshots-*.json")
 	if err != nil {
-		return err
+		return Run{}, err
 	}
 	list.Close()
 	defer os.Remove(list.Name())
@@ -198,24 +209,24 @@ func Platform(ctx context.Context, run runner.CommandRunner, out io.Writer, o Pl
 		"restic_image": o.ResticImage, "restic_share": o.Share,
 	})
 	if err != nil {
-		return err
+		return Run{}, err
 	}
 	fmt.Fprintln(out, "Listing the platform's snapshots in the backups' repository...")
 	if err := run.Run(ctx, runner.Command{Dir: o.AnsibleDir, Name: "ansible-playbook", Env: o.Env,
 		Args: []string{"-i", "inventory.yml", "restore-platform.yml", "-e", string(listVars)}}); err != nil {
-		return fmt.Errorf("listing the snapshots: %w", err)
+		return Run{}, fmt.Errorf("listing the snapshots: %w", err)
 	}
 	data, err := os.ReadFile(list.Name())
 	if err != nil {
-		return err
+		return Run{}, err
 	}
 	snaps, err := ParseSnapshots(data)
 	if err != nil {
-		return err
+		return Run{}, err
 	}
-	r, err := PickRun(Runs(snaps, o.Hostname), o.Services, o.At)
+	r, err := PickRun(Runs(snaps, o.Hostname), require, o.At)
 	if err != nil {
-		return err
+		return Run{}, err
 	}
 
 	fmt.Fprintf(out, "The backup run of %s:\n", r.Time.Local().Format("2006-01-02 15:04 MST"))
@@ -227,23 +238,25 @@ func Platform(ctx context.Context, run runner.CommandRunner, out io.Writer, o Pl
 	}
 	if !o.Yes {
 		fmt.Fprintf(out, "Restoring replaces their data with the backup's: whatever changed since %s is lost - in the forge, the GitOps repo's newer commits too.\nKomodo Core is stopped meanwhile. Run again with --yes to restore.\n", r.Time.Local().Format("2006-01-02 15:04"))
-		return nil
+		return r, nil
 	}
 
 	vars, err := json.Marshal(map[string]any{
 		"restore_snapshots": ids, "restic_image": o.ResticImage, "restic_share": o.Share,
+		// bootstrap connects the other machines' Periphery after.
+		"restore_wait_stacks": !o.InBootstrap,
 	})
 	if err != nil {
-		return err
+		return Run{}, err
 	}
 	fmt.Fprintf(out, "Restoring %s...\n", strings.Join(o.Services, ", "))
 	if err := run.Run(ctx, runner.Command{Dir: o.AnsibleDir, Name: "ansible-playbook", Env: o.Env,
 		Args: []string{"-i", "inventory.yml", "restore-platform.yml", "-e", string(vars)}}); err != nil {
-		return fmt.Errorf("restoring the platform: %w (Komodo Core is started again; see the playbook's output for each service)", err)
+		return r, fmt.Errorf("restoring the platform: %w (Komodo Core is started again; see the playbook's output for each service)", err)
 	}
 	fmt.Fprintf(out, "Restored %s to %s.\n", strings.Join(o.Services, ", "), r.Time.Local().Format("2006-01-02 15:04"))
-	if slices.Contains(o.Services, "gitea") || slices.Contains(o.Services, "komodo") {
+	if !o.InBootstrap && (slices.Contains(o.Services, "gitea") || slices.Contains(o.Services, "komodo")) {
 		fmt.Fprintf(out, "Next: run 'urbex bootstrap' - it pushes the GitOps repo's newer commits from %s back to the forge, and sets Komodo's resources from urbex.platform.yaml again.\n", o.GitOpsRepoPath)
 	}
-	return nil
+	return r, nil
 }

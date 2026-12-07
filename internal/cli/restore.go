@@ -220,7 +220,7 @@ func restorePlatformData(cmd *cobra.Command, gitopsRepoPath, at, only string, ye
 	env := append(creds.Env("URBEX_BACKUP_PASSWORD", "URBEX_BACKUP_S3_ACCESS_KEY_ID", "URBEX_BACKUP_S3_SECRET_ACCESS_KEY",
 		"URBEX_KOMODO_API_KEY", "URBEX_KOMODO_API_SECRET"),
 		"URBEX_BACKUP_REPOSITORY="+bootstrap.BackupRepository(cfg))
-	return restore.Platform(cmd.Context(), runner.ExecRunner{Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr()}, cmd.OutOrStdout(), restore.PlatformOptions{
+	_, err = restore.Platform(cmd.Context(), runner.ExecRunner{Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr()}, cmd.OutOrStdout(), restore.PlatformOptions{
 		Services:       services,
 		At:             when,
 		Yes:            yes,
@@ -231,4 +231,5 @@ func restorePlatformData(cmd *cobra.Command, gitopsRepoPath, at, only string, ye
 		Share:          bootstrap.BackupShareHostPath(cfg),
 		GitOpsRepoPath: repoPath,
 	})
+	return err
 }

@@ -317,8 +317,11 @@
     # is unknown (urbforge/urbex-cli#188): wait for the platform's Stacks
     # (urbex-<service>) to have a real one, so that whoever looks next -
     # the operator, bootstrap, a test - sees how they are. no_log: the
-    # request carries the API key.
+    # request carries the API key. Not in bootstrap --restore
+    # (restore_wait_stacks false, urbforge/urbex-cli#123): Periphery isn't
+    # on the other machines yet, bootstrap connects them next.
     - name: Wait for Komodo to know the platform Stacks' state
+      when: restore_wait_stacks | default(true) | bool
       vars:
         platform_stacks: >-
           {{ groups['all'] | map('extract', hostvars, 'urbex_service') | select('defined')
@@ -361,4 +364,6 @@
              ~ ' - is Periphery running on their machines? (docker ps on each LXC, then Komodo''s Servers page)'
              if komodo_stacks.status | default(0) == 200 else
              'Komodo Core answers, but listing its Stacks failed (HTTP ' ~ (komodo_stacks.status | default('none')) ~ '): check komodoApiKey/komodoApiSecret in the credentials' }}
-      when: komodo_stacks.status | default(0) != 200 or unknown | length > 0
+      when:
+        - restore_wait_stacks | default(true) | bool
+        - komodo_stacks.status | default(0) != 200 or unknown | length > 0

@@ -2,6 +2,9 @@ package technitium
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -144,5 +147,18 @@ func TestSetForwarders(t *testing.T) {
 	}
 	if fake.DNSSECValidation {
 		t.Error("expected DNSSEC validation left to the forwarders")
+	}
+}
+
+// Technitium answers HTTP 200 with status "invalid-token" for a token it
+// doesn't know: an error, never a success (urbforge/urbex-cli#123).
+func TestInvalidToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"invalid-token","errorMessage":"Invalid token or session expired."}`))
+	}))
+	t.Cleanup(srv.Close)
+	err := New(srv.URL, "stale").EnsureZone(context.Background(), "urbex.lab")
+	if !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("want ErrInvalidToken, got %v", err)
 	}
 }

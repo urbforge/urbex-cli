@@ -1058,6 +1058,7 @@ step backups "backups, the file layer: once its share is bound, restic copies th
   [ -n "$(cred backupPassword)" ] || fail "no backup password was generated"
   grep -qF "$(cred backupPassword)" /tmp/bootstrap.log || fail "the backup password should be shown once"
   [ -z "$(komodo_stack_state urbex-backup-gitea)" ] || fail "the file layer should wait for its share"
+  [ -e /work/node-share/urbex/urbex.platform.yaml ] && fail "no copy next to the backups before the share is bound"
 
   # The operator binds the share into the three LXCs.
   for vmid in 9000 9001 9003; do
@@ -1070,6 +1071,10 @@ step backups "backups, the file layer: once its share is bound, restic copies th
     [ "$(komodo_stack_state urbex-backup-$svc)" = running ] || fail "urbex-backup-$svc should run: $(komodo_stack_state urbex-backup-$svc)"
   done
   [ "$(komodo_variable URBEX_BACKUP_REPOSITORY)" = /repo/urbex ] || fail "repository variable: $(komodo_variable URBEX_BACKUP_REPOSITORY)"
+  # The copy next to the backups, for bootstrap --restore (#123).
+  cmp -s /work/node-share/urbex/urbex.platform.yaml /work/gitops/urbex.platform.yaml || fail "urbex.platform.yaml should be copied next to the backups"
+  head -n 1 /work/node-share/urbex/urbex.credentials.age | grep -qx -- "-----BEGIN AGE ENCRYPTED FILE-----" || fail "the credentials copy should be there, encrypted"
+  grep -qF "$(cred forgeAdminPassword)" /work/node-share/urbex/urbex.credentials.age && fail "the credentials copy must not be in clear"
 
   # Two runs: a snapshot per machine each, in the one repository.
   for run in 1 2; do

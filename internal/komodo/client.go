@@ -340,7 +340,8 @@ type ActionConfig struct {
 
 // EnsureAction creates the named Action with cfg, or updates it in place.
 func (c *Client) EnsureAction(ctx context.Context, name string, cfg ActionConfig) error {
-	return c.ensureResource(ctx, "Action", name, cfg)
+	// An Action that runs - the reconcile one every minute - is busy.
+	return c.whenNotBusy(ctx, func() error { return c.ensureResource(ctx, "Action", name, cfg) })
 }
 
 // ProcedureConfig is the subset of Komodo's ProcedureConfig urbex sets.

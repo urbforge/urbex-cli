@@ -141,3 +141,61 @@ func subcommand(args []string) string {
 	}
 	return ""
 }
+
+// Adopt makes the repo in dir the branch of remoteURL, for urbex
+// bootstrap --restore (urbforge/urbex-cli#123): a new platform's working
+// copy takes the restored forge's history, keeping its own version of
+// the files in keep (paths relative to dir) - what describes the new
+// platform, not the lost one. The working copy's state is committed
+// first, so that nothing is lost unrecorded; then dir is reset to the
+// remote branch, and the kept files are written back, uncommitted.
+func Adopt(ctx context.Context, dir, remoteURL, token, branch string, keep []string) error {
+	kept := map[string][]byte{}
+	for _, p := range keep {
+		data, err := os.ReadFile(filepath.Join(dir, p))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		kept[p] = data
+	}
+	if _, err := CommitAll(ctx, dir, "urbex bootstrap --restore: the new platform, before the restored repo"); err != nil {
+		return err
+	}
+	if _, err := git(ctx, dir, authEnv(token), "fetch", "-q", remoteURL, branch); err != nil {
+		return fmt.Errorf("fetching the restored repo: %w", err)
+	}
+	if _, err := git(ctx, dir, nil, "reset", "-q", "--hard", "FETCH_HEAD"); err != nil {
+		return err
+	}
+	for p, data := range kept {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Clone makes dir, with no repo yet, a copy of remoteURL's branch: urbex
+// bootstrap --config after the platform's machines came back whole (from
+// a PBS, urbforge/urbex-cli#123), when the working copy went with the
+// old workspace. Files already in dir that the branch also has are
+// replaced by the branch's.
+func Clone(ctx context.Context, dir, remoteURL, token, branch string) error {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		return fmt.Errorf("%s is a git repo already", dir)
+	}
+	if _, err := git(ctx, dir, nil, "init", "-q", "-b", branch); err != nil {
+		return err
+	}
+	if _, err := git(ctx, dir, authEnv(token), "fetch", "-q", remoteURL, branch); err != nil {
+		return fmt.Errorf("fetching %s: %w", branch, err)
+	}
+	_, err := git(ctx, dir, nil, "reset", "-q", "--hard", "FETCH_HEAD")
+	return err
+}

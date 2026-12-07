@@ -1,0 +1,79 @@
+---
+# Run by urbex bootstrap when the file layer of the backups runs
+# (urbforge/urbex-cli#123): urbex.platform.yaml and the credentials' copy,
+# encrypted for the platform's age key, next to the restic repository -
+# what urbex bootstrap --restore --config starts from after a full loss.
+#
+# config_copy_dir (on this machine) holds the two files. Into a share
+# target: config_copy_share, the repository's folder as bound into
+# Komodo's LXC. Into a bucket: config_copy_s3, an rclone remote, with the
+# bucket's key from urbex's environment (URBEX_BACKUP_S3_*), never from a
+# command line or a file.
+
+- name: Keep the platform's config and credentials next to the backups
+  hosts: urbex_komodo
+  become: true
+  gather_facts: false
+  vars:
+    copy_files: [urbex.platform.yaml, urbex.credentials.age]
+  tasks:
+    # Before the first backup run the repository's folder isn't there yet:
+    # restic init makes it, and accepts it made already.
+    - name: Make the repository's folder in the share
+      when: config_copy_share | default('') | length > 0
+      file:
+        path: "{{ config_copy_share }}"
+        state: directory
+        mode: "0700"
+
+    - name: Into the share
+      when: config_copy_share | default('') | length > 0
+      copy:
+        src: "{{ config_copy_dir }}/{{ item }}"
+        dest: "{{ config_copy_share }}/{{ item }}"
+        mode: "0600"
+      loop: "{{ copy_files }}"
+
+    - name: Into the bucket
+      when: config_copy_s3 | default('') | length > 0
+      vars:
+        staging: /var/lib/urbex-config-copy
+      block:
+        - name: Make the staging folder
+          file:
+            path: "{{ staging }}"
+            state: directory
+            mode: "0700"
+        - name: Stage the files
+          copy:
+            src: "{{ config_copy_dir }}/{{ item }}"
+            dest: "{{ staging }}/{{ item }}"
+            mode: "0600"
+          loop: "{{ copy_files }}"
+        - name: rclone copy
+          command:
+            argv:
+              - docker
+              - run
+              - --rm
+              - --network
+              - host
+              - -e
+              - AWS_ACCESS_KEY_ID
+              - -e
+              - AWS_SECRET_ACCESS_KEY
+              - -v
+              - "{{ staging }}:/in:ro"
+              - "{{ rclone_image }}"
+              - copy
+              - /in
+              - "{{ config_copy_s3 }}"
+          environment:
+            AWS_ACCESS_KEY_ID: "{{ lookup('env', 'URBEX_BACKUP_S3_ACCESS_KEY_ID') }}"
+            AWS_SECRET_ACCESS_KEY: "{{ lookup('env', 'URBEX_BACKUP_S3_SECRET_ACCESS_KEY') }}"
+          no_log: true
+      always:
+        - name: Remove the staging folder
+          file:
+            path: "{{ staging }}"
+            state: absent

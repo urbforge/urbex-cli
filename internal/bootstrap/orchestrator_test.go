@@ -15,6 +15,7 @@ import (
 	"github.com/urbforge/urbex-cli/internal/credentials"
 	"github.com/urbforge/urbex-cli/internal/komodo"
 	"github.com/urbforge/urbex-cli/internal/platform"
+	"github.com/urbforge/urbex-cli/internal/technitium"
 )
 
 var errProxmoxUnreachable = errors.New("proxmox unreachable")
@@ -69,32 +70,33 @@ func validCredentials() *credentials.Credentials {
 // fakePlatform records what bootstrap's platform setup phase asks of
 // Gitea, Komodo, and git.
 type fakePlatform struct {
-	tokens          map[string]string // token name -> password used
-	orgs, repos     []string
-	apiKeys         int
-	onboardingKeys  int
-	gitAccounts     []string
-	regAccounts     []string
-	synced          []string            // remote URLs
-	pulled          []string            // remote URLs
-	tags            map[string][]string // "Kind name" -> tags
-	stacks          map[string]komodo.StackConfig
-	deployed        []string
-	deployFails     map[string]bool // Stacks whose deploy fails
-	mu              sync.Mutex      // Stacks are deployed concurrently
-	keycloakWaits   []string        // the Keycloak URLs waited for
-	keycloakDown    bool            // Keycloak never answers
-	waitedServers   []string
-	hooks           []string
-	deletedHooks    []string
-	actions         map[string]komodo.ActionConfig
-	variables       map[string]string
-	procedures      map[string]komodo.ProcedureConfig
-	deleted         []string // "Kind name" of the resources and variables deleted
-	technitiumZones []string
-	deletedZones    []string
-	forwarders      []string
-	records         map[string]string // zone/name -> ip
+	staleTechnitiumToken string            // a token Technitium refuses
+	tokens               map[string]string // token name -> password used
+	orgs, repos          []string
+	apiKeys              int
+	onboardingKeys       int
+	gitAccounts          []string
+	regAccounts          []string
+	synced               []string            // remote URLs
+	pulled               []string            // remote URLs
+	tags                 map[string][]string // "Kind name" -> tags
+	stacks               map[string]komodo.StackConfig
+	deployed             []string
+	deployFails          map[string]bool // Stacks whose deploy fails
+	mu                   sync.Mutex      // Stacks are deployed concurrently
+	keycloakWaits        []string        // the Keycloak URLs waited for
+	keycloakDown         bool            // Keycloak never answers
+	waitedServers        []string
+	hooks                []string
+	deletedHooks         []string
+	actions              map[string]komodo.ActionConfig
+	variables            map[string]string
+	procedures           map[string]komodo.ProcedureConfig
+	deleted              []string // "Kind name" of the resources and variables deleted
+	technitiumZones      []string
+	deletedZones         []string
+	forwarders           []string
+	records              map[string]string // zone/name -> ip
 }
 
 func (f *fakePlatform) clients() Clients {
@@ -109,7 +111,7 @@ func (f *fakePlatform) clients() Clients {
 			f.pulled = append(f.pulled, remoteURL)
 			return nil
 		},
-		Technitium: func(baseURL, token string) TechnitiumAPI { return &fakeTechnitium{f} },
+		Technitium: func(baseURL, token string) TechnitiumAPI { return &fakeTechnitium{f, token} },
 		KeycloakReady: func(ctx context.Context, baseURL string, waiting func()) error {
 			f.keycloakWaits = append(f.keycloakWaits, baseURL)
 			if f.keycloakDown {
@@ -148,12 +150,18 @@ func (g *fakeGitea) DeleteWebhook(ctx context.Context, owner, repo, targetURL st
 	return nil
 }
 
-type fakeTechnitium struct{ f *fakePlatform }
+type fakeTechnitium struct {
+	f     *fakePlatform
+	token string
+}
 
 func (d *fakeTechnitium) CreateToken(ctx context.Context, user, pass, name string) (string, error) {
 	return "technitium-token", nil
 }
 func (d *fakeTechnitium) EnsureZone(ctx context.Context, zone string) error {
+	if d.token != "" && d.token == d.f.staleTechnitiumToken {
+		return technitium.ErrInvalidToken
+	}
 	d.f.technitiumZones = append(d.f.technitiumZones, zone)
 	return nil
 }

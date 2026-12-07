@@ -29,6 +29,7 @@ import (
 	"github.com/urbforge/urbex-cli/internal/netalloc"
 	"github.com/urbforge/urbex-cli/internal/platform"
 	"github.com/urbforge/urbex-cli/internal/progress"
+	"github.com/urbforge/urbex-cli/internal/restore"
 	"github.com/urbforge/urbex-cli/internal/runner"
 	"github.com/urbforge/urbex-cli/internal/secrets"
 )
@@ -68,6 +69,10 @@ type Orchestrator struct {
 	// filesReady says the file layer of the backups runs: on, with its
 	// credentials, its share bound (fileBackupsReady).
 	filesReady bool
+	// restore is a bootstrap --restore's, nil otherwise; restoreRun the
+	// backup run it restores.
+	restore    *RestoreOptions
+	restoreRun restore.Run
 }
 
 // Options controls a single Run.
@@ -79,6 +84,9 @@ type Options struct {
 	// DryRun materializes assets and reports the plan without running
 	// terraform or ansible-playbook.
 	DryRun bool
+	// Restore rebuilds a lost platform from its backups (restoremode.go);
+	// nil is a plain bootstrap.
+	Restore *RestoreOptions
 }
 
 // Run executes the bootstrap provisioning flow: pre-flight check,
@@ -98,6 +106,15 @@ func (o *Orchestrator) Run(ctx context.Context, opts Options) error {
 	// learn it is malformed now than after provisioning.
 	if _, err := secrets.Recipient(o.Credentials.AgeKey); err != nil {
 		return err
+	}
+	o.restore = opts.Restore
+	if o.restore != nil {
+		if !o.Config.Backups.Files.Enabled() {
+			return fmt.Errorf("bootstrap --restore needs the file layer: backups.files.target in urbex.platform.yaml, as the lost platform had it")
+		}
+		if o.Credentials.BackupPassword == "" {
+			return fmt.Errorf("the credentials have no backupPassword: without it the backups can't be read - store the one you kept with 'urbex-op set backupPassword'")
+		}
 	}
 
 	o.Progress.Begin(PhasePrepare)
@@ -153,6 +170,11 @@ func (o *Orchestrator) Run(ctx context.Context, opts Options) error {
 		return nil
 	}
 
+	if o.restore != nil {
+		if err := o.checkRestore(opts.GitOpsRepoPath, alreadyPresent); err != nil {
+			return err
+		}
+	}
 	if err := ensureSecrets(o.Credentials); err != nil {
 		return fmt.Errorf("generating platform secrets: %w", err)
 	}
@@ -182,6 +204,17 @@ func (o *Orchestrator) Run(ctx context.Context, opts Options) error {
 	if err := knownhosts.Forget(opts.GitOpsRepoPath, created...); err != nil {
 		return fmt.Errorf("updating known hosts: %w", err)
 	}
+	if o.restore != nil {
+		// Nothing to restore from until the share is bound: stop before
+		// installing anything, the operator binds it, and the next run
+		// goes on from here.
+		if o.filesReady, err = o.fileBackupsReady(ctx); err != nil {
+			return err
+		}
+		if !o.filesReady {
+			return errShareNotBound
+		}
+	}
 
 	clients := o.Clients
 	if clients.Gitea == nil || clients.Komodo == nil || clients.SyncRepo == nil {
@@ -207,6 +240,16 @@ func (o *Orchestrator) Run(ctx context.Context, opts Options) error {
 	o.Progress.Begin(PhaseDNS)
 	if err := o.setupDNS(ctx, clients, ep, ips, opts.GitOpsRepoPath); err != nil {
 		return fmt.Errorf("setting up technitium: %w", err)
+	}
+	if o.restore != nil {
+		// The forge and Komodo run, empty: their data first, then the
+		// restored GitOps repo is the one the platform goes on from.
+		if err := o.restorePlatform(ctx, ansibleDir, []string{"gitea", "komodo"}); err != nil {
+			return err
+		}
+		if err := o.adoptRestoredRepo(ctx, clients, opts.GitOpsRepoPath); err != nil {
+			return err
+		}
 	}
 	// The platform services Komodo deploys from the GitOps repo: their
 	// folders go in before setupPlatform pushes it.
@@ -248,6 +291,19 @@ func (o *Orchestrator) Run(ctx context.Context, opts Options) error {
 	o.Progress.Begin(PhaseKeycloak)
 	if err := o.waitKeycloak(ctx, clients); err != nil {
 		return err
+	}
+	if o.restore != nil {
+		if err := o.restorePlatform(ctx, ansibleDir, []string{"keycloak"}); err != nil {
+			return err
+		}
+	}
+	if err := o.writeConfigCopy(ctx, opts.GitOpsRepoPath, ansibleDir); err != nil {
+		return err
+	}
+	if o.restore != nil {
+		if err := o.finishRestore(opts.GitOpsRepoPath); err != nil {
+			return err
+		}
 	}
 	path, _ := credentials.DefaultPath()
 	fmt.Fprintf(o.Out, "Platform ready. Forgejo/Komodo admin user: %s; generated passwords and tokens are in %s.\n", GiteaAdminUser, credentials.HostPath(path))
