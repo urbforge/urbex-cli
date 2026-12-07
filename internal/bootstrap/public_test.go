@@ -545,3 +545,20 @@ func TestRun_KeycloakWithoutBase64Intrinsics(t *testing.T) {
 		t.Errorf("keycloak config.env has no JAVA_OPTS_APPEND:\n%s", env)
 	}
 }
+
+// urbforge/urbex-cli#198: Keycloak's heap is sized on its LXC's memory,
+// not on the Proxmox node's, which the JVM sees in Docker on an LXC.
+func TestRun_KeycloakHeapFromItsLXC(t *testing.T) {
+	dir := t.TempDir()
+	o, _, _ := newRunOrchestrator(t, &fakeProxmox{})
+	if err := o.Run(context.Background(), Options{GitOpsRepoPath: dir}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	env, err := os.ReadFile(filepath.Join(dir, "platform/keycloak/config.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(env), "\nJAVA_OPTS_KC_HEAP=-XX:MaxRAM=1536m ") {
+		t.Errorf("keycloak config.env doesn't size the heap with MaxRAM:\n%s", env)
+	}
+}
