@@ -54,6 +54,7 @@ type Rollouter interface {
 	DeployTelemetry(ctx context.Context, t rollout.Target) error
 	DeployBackups(ctx context.Context, t rollout.Target) error
 	Reconcile(ctx context.Context) error
+	PauseGitOps(ctx context.Context) (resume func(), err error)
 	BuildMain(ctx context.Context, project string) error
 	Releases(ctx context.Context, project string) ([]forge.Tag, error)
 	MissingImages(ctx context.Context, project string, services []manifest.Service, version string) ([]string, error)
@@ -338,6 +339,15 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return err
 	}
+	// Apply deploys the Stacks it pushes itself, in order: the GitOps
+	// Procedure would deploy them too - on the push, or on its schedule -
+	// at once and in no order (urbforge/urbex-cli#201). It doesn't run on
+	// its own until apply is done.
+	resume, err := o.Rollout.PauseGitOps(ctx)
+	if err != nil {
+		return err
+	}
+	defer resume()
 	if err := o.sync(ctx, opts, "apply"); err != nil {
 		return err
 	}
@@ -407,7 +417,7 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 		if images := manifest.FromImages(o.deployables()); len(images) > 0 {
 			// What comes from images runs already; the rest waits.
 			o.Progress.Begin(PhaseDeploy)
-			if err := o.Rollout.Deploy(ctx, o.targetOf(opts.Env, images)); err != nil {
+			if err := o.Rollout.Deploy(ctx, o.withoutDatabases(o.targetOf(opts.Env, images))); err != nil {
 				return err
 			}
 			if err := o.waitAndReportServices(ctx, opts, allocations, images); err != nil {
@@ -431,7 +441,7 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 		// to notice.
 		o.Progress.Skip(PhaseBuild, "its version is built")
 		o.Progress.Begin(PhaseDeploy)
-		if err := o.Rollout.Deploy(ctx, target); err != nil {
+		if err := o.Rollout.Deploy(ctx, o.withoutDatabases(target)); err != nil {
 			return err
 		}
 		if err := o.waitAndReport(ctx, opts, allocations); err != nil {
@@ -1032,6 +1042,20 @@ func (o *Orchestrator) target(env string) rollout.Target {
 }
 
 // targetOf is the target of env restricted to some of its services.
+// withoutDatabases leaves out of t the postgres providers, which
+// deployDatabases has deployed already: each Stack is deployed once per
+// apply (urbforge/urbex-cli#201).
+func (o *Orchestrator) withoutDatabases(t rollout.Target) rollout.Target {
+	var kept []manifest.Service
+	for _, svc := range t.Services {
+		if svc.Provides != manifest.InterfacePostgres {
+			kept = append(kept, svc)
+		}
+	}
+	t.Services = kept
+	return t
+}
+
 func (o *Orchestrator) targetOf(env string, services []manifest.Service) rollout.Target {
 	t := o.target(env)
 	keep := map[string]bool{}

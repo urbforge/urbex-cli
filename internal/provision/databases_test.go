@@ -252,3 +252,23 @@ func TestCheckMajor_PostgresNotRunningWarns(t *testing.T) {
 		t.Errorf("expected a warning, got %q", out.String())
 	}
 }
+
+// urbforge/urbex-cli#201: a re-apply deploys every Stack itself, the
+// database before its applications - and each once.
+func TestApply_DeploysTheDatabaseOnce(t *testing.T) {
+	dir := t.TempDir()
+	o, ro, _, _, _ := imagesOrchestrator(linkedManifest())
+	o.Secrets, o.Volumes = memStore{}, newFakeVolumes()
+	serverReadyPoll = 0
+	ro.pg = map[string]*fakePG{"db": newFakePG()}
+	ctx := context.Background()
+	apply(t, o, dir)
+	if err := o.Deploy(ctx, Options{Env: "staging", GitOpsRepoPath: dir, Version: "1.4.2"}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	ro.deployOrder = nil
+	apply(t, o, dir)
+	if got := strings.Join(ro.deployOrder, " "); got != "db api" {
+		t.Errorf("re-apply deployed %q, want \"db api\"", got)
+	}
+}

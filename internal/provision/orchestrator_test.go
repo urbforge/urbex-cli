@@ -109,6 +109,9 @@ type fakeRollout struct {
 	// backupDeploys counts DeployBackups.
 	fileBackups   *rollout.FileBackups
 	backupDeploys int
+	// paused and resumed count PauseGitOps and its resume; deploysPaused
+	// counts the Deploys made while paused.
+	paused, resumed, deploysPaused int
 }
 
 func (f *fakeRollout) SetupProject(ctx context.Context, project string, services []manifest.Service) error {
@@ -150,6 +153,9 @@ func (f *fakeRollout) DeployTelemetry(ctx context.Context, t rollout.Target) err
 }
 func (f *fakeRollout) Deploy(ctx context.Context, t rollout.Target) error {
 	f.deploys++
+	if f.paused > f.resumed {
+		f.deploysPaused++
+	}
 	f.deployed = nil
 	for _, svc := range t.Services {
 		f.deployed = append(f.deployed, svc.Name)
@@ -178,6 +184,11 @@ func (f *fakeRollout) BuildMain(ctx context.Context, project string) error {
 
 func (f *fakeRollout) Releases(ctx context.Context, project string) ([]forge.Tag, error) {
 	return f.releases, nil
+}
+
+func (f *fakeRollout) PauseGitOps(ctx context.Context) (func(), error) {
+	f.paused++
+	return func() { f.resumed++ }, nil
 }
 
 func (f *fakeRollout) Reconcile(ctx context.Context) error {
@@ -859,6 +870,41 @@ func TestApply_RedeploysAnEnvironmentThatHasAVersion(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "1.4.2 (192.168.1.200:3000/urbex/my-app-api:1.4.2)") {
 		t.Errorf("expected the running version in the output:\n%s", out)
+	}
+}
+
+// urbforge/urbex-cli#201: apply pushes with the GitOps Procedure paused
+// (no webhook, no schedule) and resumes it once its own deploys are
+// done, so each Stack is deployed once, in order.
+func TestApply_PushesAndDeploysWithTheGitOpsProcedurePaused(t *testing.T) {
+	dir := t.TempDir()
+	o, _, ro, _, synced := newOrchestrator(validManifest())
+	sync := o.SyncGitOps
+	pausedAtSync := false
+	o.SyncGitOps = func(ctx context.Context, path, message string) error {
+		pausedAtSync = ro.paused == 1 && ro.resumed == 0
+		return sync(ctx, path, message)
+	}
+	ctx := context.Background()
+	if err := o.Apply(ctx, Options{Env: "staging", GitOpsRepoPath: dir}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if err := o.Deploy(ctx, Options{Env: "staging", GitOpsRepoPath: dir, Version: "1.4.2"}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	ro.paused, ro.resumed, *synced = 0, 0, nil
+	// A re-apply deploys every Stack itself.
+	if err := o.Apply(ctx, Options{Env: "staging", GitOpsRepoPath: dir}); err != nil {
+		t.Fatalf("second Apply: %v", err)
+	}
+	if !pausedAtSync {
+		t.Error("apply pushed the GitOps repo with the Procedure free to run")
+	}
+	if ro.deploysPaused == 0 {
+		t.Error("apply deployed with the Procedure free to run again")
+	}
+	if ro.paused != 1 || ro.resumed != 1 {
+		t.Errorf("paused %d times, resumed %d - want once each", ro.paused, ro.resumed)
 	}
 }
 

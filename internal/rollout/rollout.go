@@ -87,6 +87,7 @@ type Komodo interface {
 	Shell(stack, service, name string) *komodo.StackShell
 	ExplainFailure(ctx context.Context, u *komodo.Update) string
 	RunProcedure(ctx context.Context, name string) error
+	SetProcedureTriggers(ctx context.Context, name string, enabled bool) error
 	RunAction(ctx context.Context, name string, args map[string]any) (*komodo.Update, error)
 	DestroyStack(ctx context.Context, name string) error
 	DeleteResource(ctx context.Context, kind, name string) error
@@ -814,6 +815,39 @@ func (r *Rollout) Reconcile(ctx context.Context) error {
 	case <-time.After(r.cacheWindow()):
 	}
 	return r.Komodo.RunProcedure(ctx, bootstrap.GitOpsProcedure)
+}
+
+// PauseGitOps stops the GitOps Procedure from running on its own - on
+// the repo's webhook and on its schedule - for a command that pushes the
+// GitOps repo and then deploys its Stacks itself, in order: urbex apply
+// (urbforge/urbex-cli#201). Running, the Procedure deploys the changed
+// Stacks at once, in no order: applications whose databases aren't up
+// yet give up waiting, and the two deployers find each other's Stacks
+// busy.
+//
+// resume turns the webhook and the schedule back on and runs the
+// Procedure once, for any push someone else made meanwhile; the Stacks
+// the command deployed are unchanged by then, and stay as they are. It
+// reports a failure on Out rather than returning it: urbex bootstrap, or
+// the next apply, turns them back on. Two commands paused at once share
+// one switch: the first to resume turns it back on for both, and the
+// other may find its Stacks deployed twice, as before.
+func (r *Rollout) PauseGitOps(ctx context.Context) (resume func(), err error) {
+	if err := r.Komodo.SetProcedureTriggers(ctx, bootstrap.GitOpsProcedure, false); err != nil {
+		return nil, fmt.Errorf("pausing the %s Procedure while urbex deploys: %w", bootstrap.GitOpsProcedure, err)
+	}
+	return func() {
+		// Also after the command failed or was interrupted.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if err := r.Komodo.SetProcedureTriggers(ctx, bootstrap.GitOpsProcedure, true); err != nil {
+			fmt.Fprintf(r.Out, "Warning: the %s Procedure's webhook and schedule are still off (%v): pushes to the GitOps repo aren't deployed until 'urbex bootstrap' turns them back on.\n", bootstrap.GitOpsProcedure, err)
+			return
+		}
+		if err := r.Reconcile(ctx); err != nil {
+			fmt.Fprintf(r.Out, "Warning: %v - the %s Procedure deploys any other push at its next run, within 15 minutes.\n", err, bootstrap.GitOpsProcedure)
+		}
+	}, nil
 }
 
 // WaitDeployed waits until Komodo runs, for every service of t, the

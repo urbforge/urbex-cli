@@ -475,3 +475,25 @@ func TestEnsureAction_WaitsWhileTheActionIsBusy(t *testing.T) {
 		t.Errorf("expected 2 attempts, got %d", updates)
 	}
 }
+
+// urbforge/urbex-cli#201: only the webhook switch is sent, so the
+// Procedure's stages and schedule stay as bootstrap set them.
+func TestSetProcedureTriggers_SendsOnlyTheSwitch(t *testing.T) {
+	var got map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/write/UpdateProcedure" {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewDecoder(r.Body).Decode(&got)
+		w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	if err := New(server.URL, "k", "s").SetProcedureTriggers(context.Background(), "urbex-gitops", false); err != nil {
+		t.Fatalf("SetProcedureTriggers: %v", err)
+	}
+	cfg, _ := got["config"].(map[string]any)
+	if got["id"] != "urbex-gitops" || len(cfg) != 2 || cfg["webhook_enabled"] != false || cfg["schedule_enabled"] != false {
+		t.Errorf("sent %v, want only webhook_enabled and schedule_enabled false for urbex-gitops", got)
+	}
+}

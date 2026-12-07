@@ -95,6 +95,10 @@ type fakeKomodo struct {
 	deletedVariables []string
 	// onReconcile lets a test change status when Komodo is nudged.
 	onReconcile func()
+	// webhooks are the GitOps Procedure's trigger switches (webhook and
+	// schedule), in order; webhookErr fails turning them back on.
+	webhooks   []bool
+	webhookErr error
 }
 
 func (f *fakeKomodo) WaitServers(ctx context.Context, names []string, timeout time.Duration) ([]string, error) {
@@ -132,6 +136,16 @@ func (f *fakeKomodo) RunProcedure(ctx context.Context, name string) error {
 	if f.onReconcile != nil {
 		f.onReconcile()
 	}
+	return nil
+}
+func (f *fakeKomodo) SetProcedureTriggers(ctx context.Context, name string, enabled bool) error {
+	if name != bootstrap.GitOpsProcedure {
+		return errors.New("unexpected procedure " + name)
+	}
+	if enabled && f.webhookErr != nil {
+		return f.webhookErr
+	}
+	f.webhooks = append(f.webhooks, enabled)
 	return nil
 }
 func (f *fakeKomodo) RunAction(ctx context.Context, name string, args map[string]any) (*komodo.Update, error) {
@@ -592,6 +606,45 @@ func TestReconcile_RunsTheGitOpsProcedure(t *testing.T) {
 	}
 	if k.reconciles != 1 {
 		t.Errorf("expected one run of the gitops procedure, got %d", k.reconciles)
+	}
+}
+
+// urbforge/urbex-cli#201: the GitOps Procedure's webhook and schedule
+// are off while apply deploys; resume turns it back on and runs the Procedure once for
+// whatever else was pushed meanwhile - also once apply's context is done.
+func TestPauseGitOps_OffThenOnAndOneRun(t *testing.T) {
+	k := &fakeKomodo{}
+	r := newRollout(&fakeGitea{}, k, &fakeGit{})
+	ctx, cancel := context.WithCancel(context.Background())
+	resume, err := r.PauseGitOps(ctx)
+	if err != nil {
+		t.Fatalf("PauseGitOps: %v", err)
+	}
+	if !reflect.DeepEqual(k.webhooks, []bool{false}) || k.reconciles != 0 {
+		t.Fatalf("paused: webhooks %v, %d runs", k.webhooks, k.reconciles)
+	}
+	cancel() // e.g. Ctrl-C during apply
+	resume()
+	if !reflect.DeepEqual(k.webhooks, []bool{false, true}) || k.reconciles != 1 {
+		t.Errorf("resumed: webhooks %v, %d runs - want [false true], 1 run", k.webhooks, k.reconciles)
+	}
+}
+
+func TestPauseGitOps_SaysSoWhenTheWebhookStaysOff(t *testing.T) {
+	k := &fakeKomodo{webhookErr: errors.New("komodo: 500")}
+	r := newRollout(&fakeGitea{}, k, &fakeGit{})
+	out := &bytes.Buffer{}
+	r.Out = out
+	resume, err := r.PauseGitOps(context.Background())
+	if err != nil {
+		t.Fatalf("PauseGitOps: %v", err)
+	}
+	resume()
+	if !strings.Contains(out.String(), "webhook and schedule are still off") || !strings.Contains(out.String(), "urbex bootstrap") {
+		t.Errorf("expected a warning naming the fix:\n%s", out)
+	}
+	if k.reconciles != 0 {
+		t.Errorf("ran the procedure %d times with its webhook off", k.reconciles)
 	}
 }
 
