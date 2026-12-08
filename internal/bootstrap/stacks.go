@@ -90,6 +90,9 @@ func (o *Orchestrator) platformStacks(tunnelToken string) ([]PlatformStack, erro
 		// Keycloak decodes Base64 before login. Off until a fixed image;
 		// kc.sh appends it to the JVM's options.
 		"JAVA_OPTS_APPEND": JavaMitigationFlags,
+		// The heap from the Keycloak LXC's memory, not the node's
+		// (urbforge/urbex-cli#198): see keycloakHeap.
+		"JAVA_OPTS_KC_HEAP": keycloakHeap,
 		// Production mode wants HTTPS; TLS ends before Keycloak - at
 		// Cloudflare, or nowhere on the LAN.
 		"KC_HTTP_ENABLED": "true",
@@ -227,6 +230,19 @@ func GrafanaURL(cfg *platform.Config) string {
 // -XX:-UseBASE64Intrinsics mitigates Java4Shell (CVE-2026-114938,
 // urbforge/urbex-cli#130) until the images carry a fixed OpenJDK.
 const JavaMitigationFlags = "-XX:-UseBASE64Intrinsics"
+
+// keycloakHeap sizes Keycloak's heap, in place of kc.sh's default
+// (urbforge/urbex-cli#198). kc.sh sizes it as a share of the memory the
+// JVM sees - 70% at most, 50% from the start - but in Docker on an LXC
+// the JVM sees no limit: the container's cgroup has none, and the LXC's
+// is above the cgroup namespace's root. It falls back to the Proxmox
+// node's memory, and on a 48 GiB node starts with a 24 GiB heap on a
+// 2 GiB LXC: G1 rarely collects, the JVM keeps touching new pages, the
+// LXC swaps, and Keycloak gets slower and slower until a restart.
+// MaxRAM tells the JVM what it has: 1.5 GiB of the Keycloak LXC's 2 GiB
+// (platform/terraform/base), the rest for PostgreSQL and the system -
+// a heap of about 1 GiB, 768 MiB from the start.
+const keycloakHeap = "-XX:MaxRAM=1536m -XX:MaxRAMPercentage=70 -XX:MinRAMPercentage=70 -XX:InitialRAMPercentage=50"
 
 // Keycloak's database and its owner, in the Keycloak Stack's PostgreSQL.
 const (

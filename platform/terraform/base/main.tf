@@ -88,6 +88,8 @@ module "keycloak" {
   clone_vm_id      = var.clone_vm_id
   ssh_public_key   = var.ssh_public_key
   cores            = 2
+  # Keycloak's JVM is told 1536 MiB of it (keycloakHeap in
+  # internal/bootstrap/stacks.go): change both together.
   memory_mb        = 2048
   disk_gb          = 10
   ip_address       = var.base_service_ips["urbex-keycloak"]
