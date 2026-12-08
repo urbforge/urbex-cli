@@ -3,6 +3,7 @@ package komodo
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -510,5 +511,113 @@ func TestProcedureTriggers_ReadsBothSwitches(t *testing.T) {
 	webhook, schedule, err := New(server.URL, "k", "s").ProcedureTriggers(context.Background(), "urbex-gitops")
 	if err != nil || webhook || !schedule {
 		t.Errorf("got webhook %v, schedule %v, %v - want false, true", webhook, schedule, err)
+	}
+}
+
+// A server whose new key was just accepted reconnects: Komodo may read
+// it Ok, then unreachable, then Ok. WaitServers returns only once it was
+// Ok in two polls in a row (urbforge/urbex-cli#197).
+func TestWaitServers_ARekeyedServerMustStayOk(t *testing.T) {
+	states := []string{"NotOk", "Ok", "NotOk", "Ok", "Ok"}
+	polls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/read/ListServers":
+			st := states[min(polls, len(states)-1)]
+			polls++
+			key := ""
+			if st != "Ok" && polls == 1 {
+				key = "NEWKEY"
+			}
+			fmt.Fprintf(w, `[{"name":"a","info":{"state":%q,"attempted_public_key":%q}}]`, st, key)
+		case "/write/UpdateServerPublicKey":
+			w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	c := New(server.URL, "k", "s")
+	c.pollInterval = time.Millisecond
+	rekeyed, err := c.WaitServers(context.Background(), []string{"a"}, time.Second)
+	if err != nil || strings.Join(rekeyed, ",") != "a" {
+		t.Fatalf("WaitServers = %v, %v", rekeyed, err)
+	}
+	if polls != 5 {
+		t.Errorf("expected WaitServers to return after the two Ok polls in a row (5 polls), got %d", polls)
+	}
+}
+
+// A deploy Komodo fails because the Stack's server is unreachable waits
+// for the server to be Ok, then deploys again (urbforge/urbex-cli#197).
+func TestDeployStack_WaitsForAnUnreachableServerThenDeploysAgain(t *testing.T) {
+	deploys, states := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/execute/DeployStack":
+			deploys++
+			fmt.Fprintf(w, `{"_id":{"$oid":"u%d"},"status":"InProgress"}`, deploys)
+		case "/read/GetUpdate":
+			if deploys == 1 {
+				w.Write([]byte(`{"status":"Complete","success":false,"logs":[{"stage":"Task Error","stderr":"ERROR: Cannot send command when Server is unreachable or disabled","success":false}]}`))
+				return
+			}
+			w.Write([]byte(`{"status":"Complete","success":true}`))
+		case "/read/GetStack":
+			w.Write([]byte(`{"name":"shop-db-prod","config":{"server_id":"srv-db"}}`))
+		case "/read/GetServerState":
+			var body map[string]string
+			json.NewDecoder(r.Body).Decode(&body)
+			if body["server"] != "srv-db" {
+				t.Errorf("asked the state of server %q, want the Stack's srv-db", body["server"])
+			}
+			states++
+			if states < 3 {
+				w.Write([]byte(`{"status":"NotOk"}`))
+				return
+			}
+			w.Write([]byte(`{"status":"Ok"}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	c := New(server.URL, "k", "s")
+	c.pollInterval = time.Millisecond
+	done, err := c.DeployStack(context.Background(), "shop-db-prod")
+	if err != nil || done == nil || !done.Success {
+		t.Fatalf("DeployStack = %+v, %v", done, err)
+	}
+	if deploys != 2 || states != 3 {
+		t.Errorf("expected a second deploy once the server was Ok, got %d deploys after %d state reads", deploys, states)
+	}
+}
+
+func TestDeployStack_GivesUpOnAServerThatStaysUnreachable(t *testing.T) {
+	defer func(d time.Duration) { ServerTimeout = d }(ServerTimeout)
+	ServerTimeout = 20 * time.Millisecond
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/execute/DeployStack":
+			w.Write([]byte(`{"_id":{"$oid":"u1"},"status":"InProgress"}`))
+		case "/read/GetUpdate":
+			w.Write([]byte(`{"status":"Complete","success":false,"logs":[{"stage":"Task Error","stderr":"ERROR: Cannot send command when Server is unreachable or disabled","success":false}]}`))
+		case "/read/GetStack":
+			w.Write([]byte(`{"config":{"server_id":"srv-db"}}`))
+		case "/read/GetServerState":
+			w.Write([]byte(`{"status":"NotOk"}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	c := New(server.URL, "k", "s")
+	c.pollInterval = time.Millisecond
+	_, err := c.DeployStack(context.Background(), "shop-db-prod")
+	if err == nil || !strings.Contains(err.Error(), "still unreachable") || !strings.Contains(err.Error(), "Periphery") {
+		t.Errorf("expected the deploy to give up naming the server and Periphery, got %v", err)
 	}
 }

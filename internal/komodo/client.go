@@ -475,6 +475,7 @@ func (c *Client) WaitServers(ctx context.Context, names []string, timeout time.D
 		wanted[n] = true
 	}
 	done := map[string]bool{}
+	settled := false
 	for {
 		var servers []struct {
 			Name string `json:"name"`
@@ -504,10 +505,17 @@ func (c *Client) WaitServers(ctx context.Context, names []string, timeout time.D
 				pending = append(pending, n)
 			}
 		}
-		if len(pending) == 0 {
+		// A server whose new key was just accepted reconnects: Ok in two
+		// polls in a row, so that apply doesn't deploy on it in between
+		// (urbforge/urbex-cli#197).
+		if len(pending) == 0 && (len(rekeyed) == 0 || settled) {
 			return rekeyed, nil
 		}
+		settled = len(pending) == 0
 		if time.Now().After(deadline) {
+			if len(pending) == 0 {
+				return rekeyed, nil
+			}
 			return rekeyed, fmt.Errorf("komodo servers not connected: %v", pending)
 		}
 		select {
@@ -677,9 +685,69 @@ func (c *Client) RunProcedure(ctx context.Context, name string) error {
 	return nil
 }
 
+// ServerTimeout is how long a deploy waits for its Stack's server when
+// Komodo refuses it as unreachable, before it gives up.
+var ServerTimeout = 3 * time.Minute
+
+// unreachable is how Komodo fails an operation on a server it can't
+// reach (or that is disabled) right now.
+const unreachable = "Server is unreachable"
+
 // DeployStack deploys the named Stack from its repo as it is now and
 // waits for the result.
+//
+// A deploy Komodo fails because the Stack's server is unreachable - a
+// server just re-keyed, whose Periphery reconnects, or one Komodo lost
+// for a moment under other operations (urbforge/urbex-cli#197) - waits
+// until Komodo sees the server Ok again, then is tried again, within
+// ServerTimeout.
 func (c *Client) DeployStack(ctx context.Context, name string) (*Update, error) {
+	deadline := time.Now().Add(ServerTimeout)
+	for {
+		done, err := c.deployStackOnce(ctx, name)
+		if err != nil || done == nil || done.Success || !done.mentions(unreachable) {
+			return done, err
+		}
+		if err := c.waitStackServer(ctx, name, deadline); err != nil {
+			return done, err
+		}
+	}
+}
+
+// waitStackServer waits until Komodo sees the server of the named Stack
+// Ok, or until deadline.
+func (c *Client) waitStackServer(ctx context.Context, name string, deadline time.Time) error {
+	var stack struct {
+		Config struct {
+			ServerID string `json:"server_id"`
+		} `json:"config"`
+	}
+	if err := c.call(ctx, "read", "GetStack", map[string]string{"stack": name}, &stack); err != nil {
+		return fmt.Errorf("reading komodo stack %s: %w", name, err)
+	}
+	server := stack.Config.ServerID
+	for {
+		var state struct {
+			Status string `json:"status"`
+		}
+		if err := c.call(ctx, "read", "GetServerState", map[string]string{"server": server}, &state); err != nil {
+			return fmt.Errorf("reading the state of the server of komodo stack %s: %w", name, err)
+		}
+		if state.Status == "Ok" {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("komodo could not deploy stack %s: its server is still unreachable after %s (state %s) - is Periphery running on its LXC?", name, ServerTimeout, state.Status)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(c.pollInterval):
+		}
+	}
+}
+
+func (c *Client) deployStackOnce(ctx context.Context, name string) (*Update, error) {
 	var result *Update
 	// A deploy already running (a push, the reconcile schedule) makes
 	// Komodo refuse this one as busy: wait for it, then deploy.
