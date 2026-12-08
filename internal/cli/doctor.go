@@ -17,6 +17,7 @@ import (
 	"github.com/urbforge/urbex-cli/internal/credentials"
 	"github.com/urbforge/urbex-cli/internal/doctor"
 	"github.com/urbforge/urbex-cli/internal/grafana"
+	"github.com/urbforge/urbex-cli/internal/komodo"
 	"github.com/urbforge/urbex-cli/internal/manifest"
 	"github.com/urbforge/urbex-cli/internal/platform"
 	"github.com/urbforge/urbex-cli/internal/projectrepo"
@@ -44,7 +45,9 @@ Proxmox token, the node (the API answers, the node, pool, storage, LXC
 template and bridge exist, the token has the privileges urbex needs, and the optional
 read-only token for the node's metrics); and,
 with Cloudflare in the config, the token and the zone; with
-observability.alerts, the channels' credentials; and, run in a project's
+observability.alerts, the channels' credentials; with Komodo's keys,
+that the GitOps Procedure isn't left paused by an interrupted apply; and,
+run in a project's
 folder, that its urbex.yaml is committed in a git repository and, when
 it declares devices, that each application's LXC has them.
 
@@ -117,6 +120,11 @@ docs/reference/cli.md in urbforge/urbex.`,
 					st, stErr = bootstrap.ReadBackupState(ctx, v)
 				}
 				doctor.LastBackupChecks(cfg, v != nil, st, stErr, time.Now(), r)
+			}
+			if cfg != nil && creds.KomodoAPIKey != "" && creds.KomodoAPISecret != "" {
+				if ep, err := bootstrap.EndpointsFor(cfg); err == nil {
+					doctor.GitOpsChecks(ctx, komodo.New(ep.KomodoURL, creds.KomodoAPIKey, creds.KomodoAPISecret), r)
+				}
 			}
 			var cf doctor.CloudflareReader
 			if cfg != nil && creds.CloudflareToken != "" {

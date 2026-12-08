@@ -25,9 +25,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"os/signal"
 	"path"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/urbforge/urbex-cli/internal/bootstrap"
@@ -836,18 +840,64 @@ func (r *Rollout) PauseGitOps(ctx context.Context) (resume func(), err error) {
 	if err := r.Komodo.SetProcedureTriggers(ctx, bootstrap.GitOpsProcedure, false); err != nil {
 		return nil, fmt.Errorf("pausing the %s Procedure while urbex deploys: %w", bootstrap.GitOpsProcedure, err)
 	}
+	// Turned back on once: by resume, or first if urbex is interrupted.
+	var once sync.Once
+	turnOn := func(reconcile bool) {
+		once.Do(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer cancel()
+			if err := r.Komodo.SetProcedureTriggers(ctx, bootstrap.GitOpsProcedure, true); err != nil {
+				fmt.Fprintf(r.Out, "Warning: the %s Procedure's webhook and schedule are still off (%v): pushes to the GitOps repo aren't deployed until 'urbex bootstrap' turns them back on.\n", bootstrap.GitOpsProcedure, err)
+				return
+			}
+			if !reconcile {
+				return
+			}
+			if err := r.Reconcile(ctx); err != nil {
+				fmt.Fprintf(r.Out, "Warning: %v - the %s Procedure deploys any other push at its next run, within 15 minutes.\n", err, bootstrap.GitOpsProcedure)
+			}
+		})
+	}
+	// A signal ends urbex without running the caller's deferred resume:
+	// turn the Procedure back on first, then let the signal end urbex as
+	// it would have. A crash (a panic) runs the deferred resume.
+	// A signal urbex was started ignoring (nohup) stays ignored.
+	sigs := make(chan os.Signal, 1)
+	for _, sig := range interruptSignals {
+		if !signal.Ignored(sig) {
+			signal.Notify(sigs, sig)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case sig := <-sigs:
+			fmt.Fprintf(r.Out, "\nInterrupted: turning the %s Procedure back on...\n", bootstrap.GitOpsProcedure)
+			turnOn(false)
+			reraise(sig)
+		case <-done:
+		}
+	}()
+	var stop sync.Once
 	return func() {
-		// Also after the command failed or was interrupted.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		defer cancel()
-		if err := r.Komodo.SetProcedureTriggers(ctx, bootstrap.GitOpsProcedure, true); err != nil {
-			fmt.Fprintf(r.Out, "Warning: the %s Procedure's webhook and schedule are still off (%v): pushes to the GitOps repo aren't deployed until 'urbex bootstrap' turns them back on.\n", bootstrap.GitOpsProcedure, err)
-			return
-		}
-		if err := r.Reconcile(ctx); err != nil {
-			fmt.Fprintf(r.Out, "Warning: %v - the %s Procedure deploys any other push at its next run, within 15 minutes.\n", err, bootstrap.GitOpsProcedure)
-		}
+		stop.Do(func() {
+			signal.Stop(sigs)
+			close(done)
+		})
+		turnOn(true)
 	}, nil
+}
+
+// interruptSignals end urbex from outside: Ctrl-C, kill, a closed
+// terminal or SSH session.
+var interruptSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+
+// reraise ends urbex the way sig would have without PauseGitOps.
+var reraise = func(sig os.Signal) {
+	signal.Reset(sig)
+	if p, err := os.FindProcess(os.Getpid()); err == nil {
+		_ = p.Signal(sig)
+	}
 }
 
 // WaitDeployed waits until Komodo runs, for every service of t, the

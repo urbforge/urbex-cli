@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -627,6 +628,38 @@ func TestPauseGitOps_OffThenOnAndOneRun(t *testing.T) {
 	resume()
 	if !reflect.DeepEqual(k.webhooks, []bool{false, true}) || k.reconciles != 1 {
 		t.Errorf("resumed: webhooks %v, %d runs - want [false true], 1 run", k.webhooks, k.reconciles)
+	}
+}
+
+// An apply ended by a signal (Ctrl-C, kill, a lost SSH session) doesn't
+// run its deferred resume: the Procedure is turned back on before the
+// signal ends urbex.
+func TestPauseGitOps_ASignalTurnsTheProcedureBackOnFirst(t *testing.T) {
+	k := &fakeKomodo{}
+	r := newRollout(&fakeGitea{}, k, &fakeGit{})
+	got := make(chan os.Signal, 1)
+	defer func(s []os.Signal, f func(os.Signal)) { interruptSignals, reraise = s, f }(interruptSignals, reraise)
+	interruptSignals = []os.Signal{syscall.SIGUSR1}
+	reraise = func(sig os.Signal) { got <- sig }
+	resume, err := r.PauseGitOps(context.Background())
+	if err != nil {
+		t.Fatalf("PauseGitOps: %v", err)
+	}
+	syscall.Kill(os.Getpid(), syscall.SIGUSR1)
+	select {
+	case sig := <-got:
+		if sig != syscall.SIGUSR1 {
+			t.Errorf("re-raised %v", sig)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the signal was not handled")
+	}
+	if !reflect.DeepEqual(k.webhooks, []bool{false, true}) {
+		t.Errorf("webhooks %v, want [false true] before the signal ends urbex", k.webhooks)
+	}
+	resume() // turned on once only
+	if len(k.webhooks) != 2 {
+		t.Errorf("webhooks %v after resume, want them turned on once", k.webhooks)
 	}
 }
 

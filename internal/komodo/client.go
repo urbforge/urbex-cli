@@ -654,6 +654,21 @@ func (c *Client) SetProcedureTriggers(ctx context.Context, name string, enabled 
 	return nil
 }
 
+// ProcedureTriggers reports whether the named Procedure runs on its
+// webhook and on its schedule.
+func (c *Client) ProcedureTriggers(ctx context.Context, name string) (webhook, schedule bool, err error) {
+	var p struct {
+		Config struct {
+			WebhookEnabled  bool `json:"webhook_enabled"`
+			ScheduleEnabled bool `json:"schedule_enabled"`
+		} `json:"config"`
+	}
+	if err := c.call(ctx, "read", "GetProcedure", map[string]string{"procedure": name}, &p); err != nil {
+		return false, false, fmt.Errorf("reading komodo procedure %s: %w", name, err)
+	}
+	return p.Config.WebhookEnabled, p.Config.ScheduleEnabled, nil
+}
+
 // RunProcedure starts the named procedure without waiting for it.
 func (c *Client) RunProcedure(ctx context.Context, name string) error {
 	if err := c.call(ctx, "execute", "RunProcedure", map[string]string{"procedure": name}, nil); err != nil {

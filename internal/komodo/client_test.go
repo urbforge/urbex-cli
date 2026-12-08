@@ -497,3 +497,18 @@ func TestSetProcedureTriggers_SendsOnlyTheSwitch(t *testing.T) {
 		t.Errorf("sent %v, want only webhook_enabled and schedule_enabled false for urbex-gitops", got)
 	}
 }
+
+func TestProcedureTriggers_ReadsBothSwitches(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/read/GetProcedure" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"name":"urbex-gitops","config":{"webhook_enabled":false,"schedule_enabled":true}}`))
+	}))
+	defer server.Close()
+	webhook, schedule, err := New(server.URL, "k", "s").ProcedureTriggers(context.Background(), "urbex-gitops")
+	if err != nil || webhook || !schedule {
+		t.Errorf("got webhook %v, schedule %v, %v - want false, true", webhook, schedule, err)
+	}
+}
