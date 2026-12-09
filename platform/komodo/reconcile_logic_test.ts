@@ -68,6 +68,59 @@ Deno.test("hysteresis: a consumer seen down once is left alone, twice is deploye
   eq(d.deploys[0].if_changed, false, "a down consumer is deployed, changed or not");
 });
 
+Deno.test("a missing container is deployed only if seen missing in two runs in a row, its server Ok (#195)", () => {
+  const gone = all({ "shop-api-prod": { state: "missing", health: "none", container: "", started_after: 0, started_before: 0 } });
+  const ready = settle(all());
+
+  // Missing once: no deploy, checked again at the next run.
+  const once = decide(ready.state, [graph], gone, 120_000);
+  eq(once.deploys, [], "deploys after one run seen missing");
+  eq(once.held["shop-api-prod"], "missing - checking again next run", "why");
+
+  // Missing twice in a row: deployed.
+  const twice = decide(once.state, [graph], gone, 180_000);
+  eq(twice.deploys.map((x) => x.stack), ["shop-api-prod"], "deploys after two runs seen missing");
+  eq(twice.deploys[0].reason, "missing", "reason");
+
+  // Missing, then there again: nothing.
+  const back = decide(once.state, [graph], all(), 180_000);
+  eq(back.deploys, [], "deploys of one seen missing, then running");
+  eq(back.held["shop-api-prod"], undefined, "held");
+
+  // Missing, then its server unreachable, then missing: a shutdown, then a
+  // boot before Docker brought it back - the count starts over.
+  const unreachable: Record<string, Observation | undefined> = all();
+  unreachable["shop-api-prod"] = undefined;
+  const down = decide(once.state, [graph], unreachable, 180_000);
+  eq(down.deploys, [], "deploys while its server is unreachable");
+  const boot = decide(down.state, [graph], gone, 240_000);
+  eq(boot.deploys, [], "deploys of one missing again after an unreachable run");
+  eq(boot.held["shop-api-prod"], "missing - checking again next run", "why after the boot");
+});
+
+Deno.test("a server shutting down: exited, then missing, is not two runs missing (#195)", () => {
+  const exited = all({ "shop-api-prod": { state: "exited", health: "none", started_after: 0, started_before: 0 } });
+  const gone = all({ "shop-api-prod": { state: "missing", health: "none", container: "", started_after: 0, started_before: 0 } });
+  let d = decide(settle(all()).state, [graph], exited, 120_000);
+  d = decide(d.state, [graph], gone, 180_000);
+  eq(d.deploys, [], "deploys");
+  eq(d.held["shop-api-prod"], "missing - checking again next run", "why");
+});
+
+Deno.test("a deploy that succeeds starts the counts over: the old container seen down is no reason to deploy the new one (#195)", () => {
+  // api gone while db was down: seen down, then deployed once db was back.
+  const gone = all({ "shop-api-prod": { state: "missing", health: "none", container: "", started_after: 0, started_before: 0 } });
+  const d = settle(gone, 3);
+  eq(d.deploys.map((x) => x.stack), ["shop-api-prod"], "deploys of the missing api");
+  d.state.stacks["shop-api-prod"].in_flight = "since:1";
+  // The deploy lands; in the same run, the node shuts down and Komodo's
+  // cache lists no container yet with the server Ok.
+  recordOutcome(d.state.stacks["shop-api-prod"], true, 200_000);
+  const after = decide(d.state, [graph], gone, 240_000);
+  eq(after.deploys, [], "deploys right after a successful deploy");
+  eq(after.held["shop-api-prod"], "missing - checking again next run", "why");
+});
+
 Deno.test("a container starting within its ready_within is not down: it isn't deployed again", () => {
   const missing = all({ "shop-api-prod": { state: "missing", health: "none", container: "", started_after: 0, started_before: 0 } });
   let d = settle(missing);

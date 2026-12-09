@@ -11,7 +11,12 @@
 //
 //   - hysteresis: a Stack is ready after `ready_runs` runs seen ready,
 //     and needs a deploy after `unready_runs` runs seen down, so that one
-//     odd look acts on nothing;
+//     odd look acts on nothing. A Stack whose container is missing needs
+//     that many runs in a row that saw it missing, its server Ok: Komodo's
+//     view comes from its cache, and while an LXC shuts down (or boots)
+//     Docker has removed the containers (or not yet brought them back)
+//     with Periphery still answering (urbforge/urbex-cli#195). A run that
+//     can't observe it, or a deploy that succeeds, starts it over;
 //   - a crash loop detector: a provider whose container restarted since
 //     the last run is unstable, not ready, until it stays put for
 //     `ready_runs` runs; its consumers aren't deployed meanwhile. Only a
@@ -72,6 +77,8 @@ export interface StackState {
   started_before: number;
   ready_runs: number;
   unready_runs: number;
+  /** Runs in a row that saw its container missing, its server Ok. */
+  missing_runs: number;
   unstable: boolean;
   stable_runs: number;
   /** When a run last saw it restart (ms), 0 if never. */
@@ -140,7 +147,7 @@ export function emptyState(): State {
 export function freshStack(): StackState {
   return {
     failures: 0, breaker: "closed", opened_at: 0, next_attempt_at: 0,
-    container: "", started_before: 0, ready_runs: 0, unready_runs: 0, unstable: false, stable_runs: 0,
+    container: "", started_before: 0, ready_runs: 0, unready_runs: 0, missing_runs: 0, unstable: false, stable_runs: 0,
     last_restart_at: 0, restarting: false, looping: false, in_flight: "",
   };
 }
@@ -242,7 +249,13 @@ export function observe(prev: State, graphs: Graph[], seen: Record<string, Obser
       const s: StackState = { ...freshStack(), ...kept };
       const o = seen[name];
       state.stacks[name] = s;
-      if (!o) continue; // not observed: nothing learnt
+      // Not observed (its server unreachable included): nothing learnt, but
+      // a missing container is only missing if seen so in runs in a row.
+      if (!o) {
+        s.missing_runs = 0;
+        continue;
+      }
+      s.missing_runs = o.state === "missing" ? Math.min(s.missing_runs + 1, cfg.unready_runs) : 0;
       // A new container (a deploy) is not a restart, nor one that was down
       // at the last run. The counters stop at what they are compared with: a
       // state that doesn't change isn't written again (reconcile.ts).
@@ -307,9 +320,10 @@ export function decide(prev: State, graphs: Graph[], seen: Record<string, Observ
       held[name] = "not observed";
       continue;
     }
-    const down = s.unready_runs >= cfg.unready_runs;
+    const missing = o.state === "missing";
+    const down = s.unready_runs >= cfg.unready_runs && (!missing || s.missing_runs >= cfg.unready_runs);
     const update = o.pending && o.state === "running";
-    if (!down && !update) {
+    if (!down && !update && !missing) {
       // Back by itself (Docker restarted it): its failed deploys count no more.
       if ((s.breaker !== "closed" || s.failures > 0) && healthy(o)) Object.assign(s, { breaker: "closed", failures: 0, next_attempt_at: 0 });
       continue;
@@ -320,6 +334,11 @@ export function decide(prev: State, graphs: Graph[], seen: Record<string, Observ
     }
     if (o.stopped_by_operator) {
       held[name] = "stopped by an operator";
+      continue;
+    }
+    if (missing && !down) {
+      // Maybe Komodo's view of a server shutting down or booting.
+      held[name] = "missing - checking again next run";
       continue;
     }
     if (s.unstable) {
@@ -368,7 +387,8 @@ export function decide(prev: State, graphs: Graph[], seen: Record<string, Observ
 export function recordOutcome(s: StackState, ok: boolean, now: number, cfg: Config = DEFAULTS, random: () => number = Math.random): void {
   s.in_flight = "";
   if (ok) {
-    Object.assign(s, { failures: 0, breaker: "closed", opened_at: 0, next_attempt_at: 0 });
+    // A new container, not seen yet: what was seen down was the old one.
+    Object.assign(s, { failures: 0, breaker: "closed", opened_at: 0, next_attempt_at: 0, unready_runs: 0, missing_runs: 0 });
     return;
   }
   s.failures++;
