@@ -374,6 +374,9 @@ step bootstrap "bootstrap: base services and platform setup" '
   # Java4Shell (urbforge/urbex-cli#130): Keycloak'"'"'s JVM runs without
   # the Base64 intrinsic (its processes, as the host sees them).
   ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.203 "docker ps -q --filter label=urbex.service=keycloak | xargs -n1 docker top" | grep -q -- "-XX:-UseBASE64Intrinsics" || fail "keycloak runs its JVM with the Base64 intrinsic"
+  # ... and on an OpenJDK with the fix (21.0.13.1 or later).
+  kc_java=$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.203 "docker ps -q --filter label=urbex.service=keycloak | head -n1 | xargs -I{} docker exec {} java -version 2>&1" | sed -n '"'"'s/^openjdk version "\([0-9.]*\)".*/\1/p'"'"')
+  [ "$(printf "%s\n21.0.13.1\n" "$kc_java" | sort -V | head -n1)" = 21.0.13.1 ] || fail "keycloak runs OpenJDK $kc_java, before the Java4Shell fix (21.0.13.1)"
   for svc in keycloak observability; do
     grep -q "^sops_" /work/gitops/platform/$svc/secrets.sops.env || fail "platform/$svc/secrets.sops.env is not sops-encrypted"
   done
