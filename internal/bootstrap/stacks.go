@@ -227,8 +227,10 @@ func GrafanaURL(cfg *platform.Config) string {
 
 // JavaMitigationFlags are the JVM flags every JVM Urbex runs gets:
 // Keycloak, and the images of `runtime: java` (platform/dockerfiles).
-// -XX:-UseBASE64Intrinsics mitigates Java4Shell (CVE-2026-114938,
-// urbforge/urbex-cli#130) until the images carry a fixed OpenJDK.
+// -XX:-UseBASE64Intrinsics turns off the Base64 intrinsic behind
+// Java4Shell (CVE-2026-114938, urbforge/urbex-cli#130). The images now
+// carry a fixed OpenJDK (21.0.13.1); the flag stays as a second line, at
+// no cost worth measuring for Keycloak.
 const JavaMitigationFlags = "-XX:-UseBASE64Intrinsics"
 
 // keycloakHeap sizes Keycloak's heap, in place of kc.sh's default

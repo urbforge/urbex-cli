@@ -2,6 +2,8 @@
 # Keycloak built once for PostgreSQL (urbex-cli#36): the build, minutes on
 # a small LXC, happens when the image is built - and is then cached by
 # Docker - instead of at every start of a new container.
-FROM quay.io/keycloak/keycloak:26.7.5
+# Pinned by digest: 26.8.2-4 carries Red Hat OpenJDK 21.0.13.1, the first
+# with the fix for Java4Shell (CVE-2026-114938, urbforge/urbex-cli#130).
+FROM quay.io/keycloak/keycloak:26.8.2-4@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
 ENV KC_DB=postgres
 RUN /opt/keycloak/bin/kc.sh build
