@@ -650,6 +650,33 @@ func (c *Client) ExplainFailure(ctx context.Context, u *Update) string {
 	return u.FailureSummary()
 }
 
+// SetProcedureTriggers turns the named Procedure's webhook and schedule
+// on or off, leaving the rest of its config as it is. Off, Komodo still
+// answers the forge's calls, but doesn't run the Procedure; RunProcedure
+// still does.
+func (c *Client) SetProcedureTriggers(ctx context.Context, name string, enabled bool) error {
+	cfg := map[string]bool{"webhook_enabled": enabled, "schedule_enabled": enabled}
+	if err := c.call(ctx, "write", "UpdateProcedure", map[string]any{"id": name, "config": cfg}, nil); err != nil {
+		return fmt.Errorf("updating komodo procedure %s: %w", name, err)
+	}
+	return nil
+}
+
+// ProcedureTriggers reports whether the named Procedure runs on its
+// webhook and on its schedule.
+func (c *Client) ProcedureTriggers(ctx context.Context, name string) (webhook, schedule bool, err error) {
+	var p struct {
+		Config struct {
+			WebhookEnabled  bool `json:"webhook_enabled"`
+			ScheduleEnabled bool `json:"schedule_enabled"`
+		} `json:"config"`
+	}
+	if err := c.call(ctx, "read", "GetProcedure", map[string]string{"procedure": name}, &p); err != nil {
+		return false, false, fmt.Errorf("reading komodo procedure %s: %w", name, err)
+	}
+	return p.Config.WebhookEnabled, p.Config.ScheduleEnabled, nil
+}
+
 // RunProcedure starts the named procedure without waiting for it.
 func (c *Client) RunProcedure(ctx context.Context, name string) error {
 	if err := c.call(ctx, "execute", "RunProcedure", map[string]string{"procedure": name}, nil); err != nil {

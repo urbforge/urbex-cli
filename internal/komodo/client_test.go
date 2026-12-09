@@ -477,6 +477,43 @@ func TestEnsureAction_WaitsWhileTheActionIsBusy(t *testing.T) {
 	}
 }
 
+// urbforge/urbex-cli#201: only the webhook switch is sent, so the
+// Procedure's stages and schedule stay as bootstrap set them.
+func TestSetProcedureTriggers_SendsOnlyTheSwitch(t *testing.T) {
+	var got map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/write/UpdateProcedure" {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewDecoder(r.Body).Decode(&got)
+		w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	if err := New(server.URL, "k", "s").SetProcedureTriggers(context.Background(), "urbex-gitops", false); err != nil {
+		t.Fatalf("SetProcedureTriggers: %v", err)
+	}
+	cfg, _ := got["config"].(map[string]any)
+	if got["id"] != "urbex-gitops" || len(cfg) != 2 || cfg["webhook_enabled"] != false || cfg["schedule_enabled"] != false {
+		t.Errorf("sent %v, want only webhook_enabled and schedule_enabled false for urbex-gitops", got)
+	}
+}
+
+func TestProcedureTriggers_ReadsBothSwitches(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/read/GetProcedure" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"name":"urbex-gitops","config":{"webhook_enabled":false,"schedule_enabled":true}}`))
+	}))
+	defer server.Close()
+	webhook, schedule, err := New(server.URL, "k", "s").ProcedureTriggers(context.Background(), "urbex-gitops")
+	if err != nil || webhook || !schedule {
+		t.Errorf("got webhook %v, schedule %v, %v - want false, true", webhook, schedule, err)
+	}
+}
+
 // A server whose new key was just accepted reconnects: Komodo may read
 // it Ok, then unreachable, then Ok. WaitServers returns only once it was
 // Ok in two polls in a row (urbforge/urbex-cli#197).
