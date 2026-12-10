@@ -83,13 +83,18 @@ type fakeKomodo struct {
 	builds     map[string]komodo.BuildConfig
 	stacks     map[string]komodo.StackConfig
 	status     map[string]komodo.StackStatus
-	deployed   []string
-	deployFail bool
-	destroyed  []string
-	deleted    []string
-	reconciles int
-	actions    []map[string]any
-	actionFail bool
+	// containerImages are the running containers' images by Stack
+	// (StackContainerImages); a Stack without an entry has none, and
+	// containersErr fails reading them.
+	containerImages map[string][]string
+	containersErr   error
+	deployed        []string
+	deployFail      bool
+	destroyed       []string
+	deleted         []string
+	reconciles      int
+	actions         []map[string]any
+	actionFail      bool
 	// variables are Komodo variables by name; deletedVariables, the
 	// names DeleteVariable was called with.
 	variables        map[string]string
@@ -122,6 +127,9 @@ func (f *fakeKomodo) EnsureStack(ctx context.Context, name string, cfg komodo.St
 }
 func (f *fakeKomodo) ListStacks(ctx context.Context) (map[string]komodo.StackStatus, error) {
 	return f.status, nil
+}
+func (f *fakeKomodo) StackContainerImages(ctx context.Context, name string) ([]string, error) {
+	return f.containerImages[name], f.containersErr
 }
 func (f *fakeKomodo) Shell(stack, service, name string) *komodo.StackShell { return nil }
 
@@ -495,6 +503,38 @@ func TestWaitDeployed_ReturnsOnceKomodoRunsTheWantedVersions(t *testing.T) {
 	}
 	if k.reconciles != 0 {
 		t.Errorf("an environment that converged must not be nudged, got %d reconciles", k.reconciles)
+	}
+}
+
+func TestWaitDeployed_TakesTheContainersImageOverListStacks(t *testing.T) {
+	// urbforge/urbex-cli#208: with two Stacks on one server whose compose
+	// services share a name, ListStacks reports the other Stack's image;
+	// the container runs the wanted version, and the wait ends.
+	k := &fakeKomodo{status: running("0.1.0"), containerImages: map[string][]string{
+		"my-app-api-staging":    {"10.0.0.200:3000/urbex/my-app-api:1.4.2"},
+		"my-app-worker-staging": {"10.0.0.200:3000/urbex/my-app-worker:1.4.2"},
+	}}
+	deployed, err := newRollout(&fakeGitea{}, k, &fakeGit{}).WaitDeployed(context.Background(), stagingTarget(), repoWithVersions(t, "1.4.2"))
+	if err != nil {
+		t.Fatalf("WaitDeployed: %v", err)
+	}
+	if !strings.HasSuffix(deployed[0].Image, ":1.4.2") {
+		t.Errorf("expected the container's image, got %+v", deployed[0])
+	}
+}
+
+func TestStatus_KeepsListStacksImageWhenTheContainersCantBeRead(t *testing.T) {
+	for name, k := range map[string]*fakeKomodo{
+		"an error":     {status: running("1.4.2"), containersErr: errors.New("komodo: 500")},
+		"no container": {status: running("1.4.2")},
+	} {
+		deployed, err := newRollout(&fakeGitea{}, k, &fakeGit{}).Status(context.Background(), stagingTarget(), repoWithVersions(t, "1.4.2"))
+		if err != nil {
+			t.Fatalf("%s: Status: %v", name, err)
+		}
+		if !strings.HasSuffix(deployed[0].Image, ":1.4.2") {
+			t.Errorf("%s: expected ListStacks' image, got %+v", name, deployed[0])
+		}
 	}
 }
 
