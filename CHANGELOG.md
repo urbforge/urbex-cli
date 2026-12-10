@@ -22,41 +22,125 @@ here.
 
 ## [0.3.0] - 2026-12-10
 
-<!-- The intro: a paragraph for users - what this release brings, and what to read first (Breaking, Upgrading). Then edit the draft below. -->
+Backups: every day, the platform's and the projects' machines on
+Proxmox (vzdump) and their data off the node with restic, with
+`urbex restore` for a machine, the platform's data or an environment's,
+and `urbex bootstrap --restore` to rebuild a lost platform on a new
+node. All of it is off until you configure it (`backups` in
+`urbex.platform.yaml`). Also Keycloak and the `runtime: java` JRE on an
+OpenJDK with the Java4Shell fix, applications that share one LXC, use a
+device or join a VPN's network, and fixes that make `urbex apply` and
+the reconciler steadier. Moving from 0.2.0 is in place: read Upgrading
+first, then run `urbex bootstrap` and `urbex apply` for each
+environment.
 
 ### Upgrading
 
-- The first `urbex bootstrap` after upgrading restarts each of the platform's LXCs once, one at a time, for 10-20 seconds each: Proxmox applies the new nameserver only at an LXC's start. The first `urbex apply <env>` of each environment does the same to its LXCs. Their applications are down for those seconds. Nothing else to do. (#186)
+From 0.2.0 (urbforge/urbex `docs/upgrading.md`, *From 0.2.0 to 0.3.0*):
+upgrade the tools, run `urbex bootstrap`, then `urbex apply <env>` for
+each environment. Nothing in the workspace, the platform config or the
+manifests needs to change. What those commands do once:
+
+- **Each platform LXC restarts once**, one at a time, for 10-20 seconds,
+  during the first `urbex bootstrap`; each environment's first
+  `urbex apply` does the same to its LXCs. Proxmox applies the new
+  nameserver (Technitium) only when an LXC starts (#186).
+- **Komodo Core is recreated**, with its telemetry agent, by the first
+  `urbex bootstrap` (a new mount for the backups' metrics). The backups'
+  state and metrics appear after the first backup run (#187).
+- **Keycloak restarts** on 26.8.2, with its heap sized on its LXC's
+  memory (#200, #204).
+- **`urbex apply` pauses the `urbex-gitops` Procedure** while it deploys,
+  and resumes it at the end; pushes made meanwhile are deployed then. An
+  apply killed outright can leave it paused: `urbex doctor` warns, and
+  the next `urbex bootstrap` or `urbex apply` resumes it (#203).
+- **With the backups' file layer on** (`backups.files`), each project's
+  machines with named volumes get a backup Stack; with a share target,
+  `urbex apply` prints the `pct set` command to run as root on the node
+  to bind the share, and every `urbex bootstrap` keeps a copy of the
+  platform config and of the credentials (encrypted for the age key)
+  next to the backups (#190, #194).
+
+### Security
+
+- **Java4Shell (CVE-2026-114938) fixed, not only mitigated** (#204):
+  Keycloak 26.8.2 and the `runtime: java` JRE run OpenJDK 21.0.13.1,
+  which has the fix; the `-XX:-UseBASE64Intrinsics` mitigation stays on.
+  Run `urbex bootstrap` to apply it to Keycloak; a `runtime: java`
+  service gets it with its next build (a push to `main` for staging,
+  then a release for production).
 
 ### Added
 
-- **The Proxmox node's CPU, memory and storages in Grafana, with alerts, from a read-only token** (#136): The Proxmox node's CPU, memory and storages in Grafana, with alerts, from an optional read-only token (urbforge/urbex-cli#94). Nothing is installed on the node.
-- **Lxc groups - applications of a stack sharing one machine, each with its own Stack** (#153): `lxc: <group>` on applications of a stack puts them on one machine per environment, each keeping its own Stack (urbforge/urbex-cli#137, ADR-0037 in urbforge/urbex#106). **Held as a draft until ADR-0037 is agreed** (Teg's decision).
-- **Devices for an application - the operator's pct set, apply waits, doctor checks** (#159): **Manifest**: `devices: [/dev/net/tun]` on a service. Schema: paths under `/dev`, unique. `Unsupported()` also refuses `..` and duplicates.
-- **An application joins another's network in its group - a VPN sidecar** (#166): `network: <app>` on an application joins another's network in its group: a VPN sidecar, qBittorrent joining Gluetun.
-- **Database dumps and the Proxmox layer - vzdump of the pool's machines to a named storage, every day** (#167): daily backups of the platform's and the projects' machines on Proxmox (vzdump to a PBS or any backup storage), with database dumps first - `backups.proxmox` and the `proxmoxBackupToken` credential.
-- **Urbex restore --machine --from proxmox - a whole machine from its vzdump backup, onto the same VMID** (#169): `urbex restore <env|platform> --machine <name> --from proxmox [--at]` puts a whole machine back from its Proxmox backup, onto the same VMID.
-- **The file layer for the platform - restic to a bucket or a share, the backup password** (#177): ADR-0036's **file layer**, for the platform's data. Every day, after the dumps and the Proxmox layer, restic copies three things into **one repository per platform**, off the node:
-- **Urbex restore platform - the forge, Komodo and Keycloak back from the file layer** (#183): `urbex restore platform` puts the forge's, Komodo's and Keycloak's data back from the file layer, as one backup run left them.
-- **Monitoring - last backup per machine and layer, alert, status and doctor** (#187): users see their backups' state in `urbex status`, `urbex doctor` and Grafana, and get alerts when backups stop.
-- **The projects' data in the file layer, and urbex restore <env>** (#190): with `backups.files` on, the daily backup copies each environment's named volumes and its PostgreSQL databases (as dumps) off the node with restic, and `urbex restore <env> [--app <name>] [--at <time>]` puts them back into the running environment. `backup: false` keeps a volume out of the copies, and `backup.before` runs a command in the application's container first.
-- **Urbex bootstrap --restore rebuilds a lost platform on a new node** (#194): after a full loss, `urbex bootstrap --restore --config <folder>` rebuilds the platform on a new node from the copy of its configuration and credentials that each bootstrap now keeps next to the backups; `urbex bootstrap --config <folder>` takes over machines restored whole from a PBS. Fixes 1-6 below are user-visible too.
+- **Backups on Proxmox, every day** (#167): with `backups.proxmox.storage`
+  and the `proxmoxBackupToken` credential, the platform's and the
+  projects' machines are backed up with vzdump to a PBS or any backup
+  storage, their databases dumped first, with retention.
+- **The backups' file layer** (#177, #190): with `backups.files.target`
+  (an S3-compatible bucket or a share of the node), restic copies the
+  forge's, Komodo's and Keycloak's data, and each environment's named
+  volumes and PostgreSQL databases (as dumps), off the node, encrypted
+  with the backup password. `backup: false` keeps a volume out,
+  `backup.before` runs a command in the application's container first.
+- **Restore**: `urbex restore <env|platform> --machine <name> --from proxmox`
+  puts a whole machine back from its vzdump backup, onto the same VMID
+  (#169); `urbex restore platform` puts the forge's, Komodo's and
+  Keycloak's data back from the file layer (#183); `urbex restore <env>
+  [--app <name>] [--at <time>]` puts an environment's data back (#190).
+- **Rebuild a lost platform** (#194): after a full loss,
+  `urbex bootstrap --restore --config <folder>` rebuilds the platform on
+  a new node from the copy of its configuration and credentials kept
+  next to the backups; `urbex bootstrap --config <folder>` takes over
+  machines restored whole from a PBS.
+- **The backups' state** (#187): each machine's last backup per layer in
+  `urbex status`, `urbex doctor` and Grafana, with alerts when backups
+  stop or a run fails.
+- **The Proxmox node in Grafana** (#136): its CPU, memory and storages,
+  with alerts, from an optional read-only token (`proxmoxMonitorToken`).
+  Nothing is installed on the node.
+- **Applications sharing one LXC** (#153): `lxc: <group>` on applications
+  of a stack puts them on one machine per environment, each keeping its
+  own Stack.
+- **Devices** (#159): `devices: [/dev/net/tun]` gives an application a
+  device of the node; `urbex apply` prints the `pct set` to run as root,
+  waits for it, and `urbex doctor` checks it.
+- **A shared network** (#166): `network: <app>` makes an application join
+  another's network in its group, such as qBittorrent behind Gluetun,
+  with `capabilities: [NET_ADMIN]` for the VPN client.
+- **`docker.registryMirrors`** (#152): every machine pulls Docker Hub's
+  images through your pull-through caches, so a bootstrap or many deploys
+  don't hit Docker Hub's anonymous limit.
 
 ### Fixed
 
-- **The healthcheck falls back to curl when the image has no wget** (#160): `internal/envrepo/envrepo.go`: an application's compose healthcheck is a `CMD-SHELL` probe (`HealthProbe`). It uses `wget -q --spider <url>` when the image has `wget`, `curl -fsS -o /dev/null <url>` when it has only `curl`, and otherwise fails with `urbex healthcheck: the image has neither wget nor curl` in Docker's health log. The URL is single-quoted for `sh`.
-- **Refuse an urbex.yaml not committed in a git repo, before creating anything** (#161): `internal/projectrepo`: `Check(ctx, repoDir, manifestPath)` makes sure the folder is a git repository with a commit and that `urbex.yaml` is tracked. Each failure says what to run, e.g. `git init -b main && git add urbex.yaml && git commit -m "urbex.yaml"`. Uncommitted changes to a tracked `urbex.yaml` pass: apply reads the file, and the branch on Forgejo comes from HEAD only the first time.
-- **The shares of a group's applications get their LXC's keys, once each** (#165): `internal/provision/volumes.go`, `mountVolumes`: share keys are planned **per machine**, so the applications of a group (`lxc:`) that share an LXC get its keys right.
-- **Skip the applications that join a not-ready one, and print the pct set commands** (#174): `internal/provision/volumes.go`
-- **Probe with a GET, not wget --spider** (#175): `internal/envrepo/envrepo.go`
-- **Every LXC resolves through Technitium only** (#186): every LXC now resolves through Technitium only, because Alpine images could get wrong answers for internal names. While Technitium is down, nothing resolves on the other LXCs.
-- **Restore platform waits until Komodo knows the platform Stacks' state** (#189): `urbex restore platform` waits, after restarting Komodo Core, until Komodo shows the platform's Stacks with their real state instead of "unknown" (5 minutes at most, then a clear error).
-- **A realm creation Keycloak doesn't answer in time waits for the realm** (#193): on a slow or busy node, apply used to stop with `creating realm <p>-<env>: ... Client.Timeout exceeded` even though Keycloak created the realm a moment later. Now it waits for the realm (up to 5 minutes) and goes on.
-- **Size Keycloak's heap on its LXC's memory, not the node's** (#200): //claude.com/claude-code)
-- **A deploy on a server Komodo can't reach waits for it, then deploys again** (#199): //claude.com/claude-code)
-- **Pause the GitOps Procedure while apply deploys** (#203): //claude.com/claude-code)
-- **Deploy a missing Stack only after two runs in a row see it missing** (#196): //claude.com/claude-code)
-- **Keycloak and the runtime: java JRE on an OpenJDK with the Java4Shell fix** (#204): Keycloak 26.8.2 and the `runtime: java` JRE now run OpenJDK 21.0.13.1, with the Java4Shell (CVE-2026-114938) fix; run `urbex bootstrap` to apply it to an existing platform, and a `runtime: java` service gets it with its next build.
+- **`urbex apply` deploys each Stack once, in order** (#203): the GitOps
+  Procedure no longer deploys the same Stacks at the same time; `urbex
+  doctor` warns when the Procedure was left paused.
+- **`urbex apply` no longer fails when Komodo loses a server for a
+  moment** (after an LXC is recreated): it waits for the server and
+  deploys again (#199).
+- **A realm Keycloak creates slowly no longer stops `urbex apply`** with
+  `Client.Timeout exceeded`: it waits for the realm, up to 5 minutes
+  (#193).
+- **Keycloak no longer slows down over time** (and after `urbex restore
+  platform`) on nodes with much more memory than its LXC: its heap is
+  sized on the LXC (#200).
+- **The reconciler no longer redeploys an application while its node or
+  LXC shuts down or boots**; a container removed by hand is redeployed a
+  minute later than before (#196).
+- **Every LXC resolves through Technitium only** (#186): Alpine-based
+  images could get wrong answers for internal names. While Technitium is
+  down, nothing resolves on the other LXCs.
+- **Healthchecks** work in images without `wget`, with `curl` (#160), and
+  probe with a GET, since some endpoints refuse `HEAD` (#175).
+- **`urbex apply` refuses an `urbex.yaml` not committed in a git
+  repository** before creating anything, and says what to run (#161).
+- **Shares and devices in a group**: the applications of a group get
+  their LXC's share keys right (#165); the ones that join an application
+  still waiting for its device are skipped, with the `pct set` commands
+  to run (#174).
+- **`urbex restore platform` waits until Komodo knows the platform
+  Stacks' state** instead of showing them "unknown" (#189).
 
 ## [0.2.0] - 2026-11-20
 
