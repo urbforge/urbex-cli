@@ -201,6 +201,28 @@ func TestEnsureStack_UpdatesExistingByNameAndListsStatus(t *testing.T) {
 	}
 }
 
+func TestStackContainerImages_ReadsTheContainers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/read/ListStackServices" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["stack"] != "hello-web-staging" {
+			t.Errorf("unexpected body %v", body)
+		}
+		// The service's own image is another Stack's (#208); the
+		// container's is right. A service without a container is skipped.
+		w.Write([]byte(`[{"service":"deploy","image":"r/o/hello-web:0.1.0","container":{"name":"hello-web-staging-deploy-1","image":"r/o/hello-web:c80f7d2"}},{"service":"gone","image":"r/o/x:1"}]`))
+	}))
+	defer server.Close()
+
+	images, err := New(server.URL, "k", "s").StackContainerImages(context.Background(), "hello-web-staging")
+	if err != nil || len(images) != 1 || images[0] != "r/o/hello-web:c80f7d2" {
+		t.Errorf("StackContainerImages = %v, %v", images, err)
+	}
+}
+
 func TestDeployStack_WaitsForTheUpdate(t *testing.T) {
 	polls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -87,6 +87,7 @@ type Komodo interface {
 	EnsureBuild(ctx context.Context, name string, cfg komodo.BuildConfig) error
 	EnsureStack(ctx context.Context, name string, cfg komodo.StackConfig) error
 	ListStacks(ctx context.Context) (map[string]komodo.StackStatus, error)
+	StackContainerImages(ctx context.Context, name string) ([]string, error)
 	DeployStack(ctx context.Context, name string) (*komodo.Update, error)
 	Shell(stack, service, name string) *komodo.StackShell
 	ExplainFailure(ctx context.Context, u *komodo.Update) string
@@ -958,7 +959,10 @@ func orNone(s string) string {
 }
 
 // Status returns, for every service of t, the version the GitOps repo
-// asks for and what Komodo reports running.
+// asks for and what Komodo reports running. The image is the running
+// container's (StackContainerImages): ListStacks' can be another
+// Stack's (urbforge/urbex-cli#208); it is kept only when the containers
+// can't be read.
 func (r *Rollout) Status(ctx context.Context, t Target, repo envrepo.Repo) ([]Deployed, error) {
 	stacks, err := r.Komodo.ListStacks(ctx)
 	if err != nil {
@@ -971,10 +975,14 @@ func (r *Rollout) Status(ctx context.Context, t Target, repo envrepo.Repo) ([]De
 			return nil, err
 		}
 		d := Deployed{Service: svc.Name, Want: st.Version, Track: st.Track, State: "not_declared"}
-		if st, ok := stacks[ResourceName(t.Project, svc.Name, t.Env)]; ok {
+		name := ResourceName(t.Project, svc.Name, t.Env)
+		if st, ok := stacks[name]; ok {
 			d.State = st.State
 			if len(st.Images) > 0 {
 				d.Image = st.Images[0]
+			}
+			if images, err := r.Komodo.StackContainerImages(ctx, name); err == nil && len(images) > 0 {
+				d.Image = images[0]
 			}
 		}
 		deployed = append(deployed, d)
