@@ -20,7 +20,7 @@ here.
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-10
+## [0.3.0] - 2026-12-11
 
 Backups: every day, the platform's and the projects' machines on
 Proxmox (vzdump) and their data off the node with restic, with
