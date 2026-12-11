@@ -141,6 +141,10 @@ manifests needs to change. What those commands do once:
   to run (#174).
 - **`urbex restore platform` waits until Komodo knows the platform
   Stacks' state** instead of showing them "unknown" (#189).
+- **Re-applying a project with a web frontend no longer fails after 10
+  minutes**: `urbex apply` waits for the image the Stack's container
+  runs, not the one Komodo's Stack list reports, which could be another
+  environment's (#208).
 
 ## [0.2.0] - 2026-11-20
 
