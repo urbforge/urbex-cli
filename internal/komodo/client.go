@@ -559,6 +559,31 @@ func (c *Client) ListStacks(ctx context.Context) (map[string]StackStatus, error)
 	return out, nil
 }
 
+// StackContainerImages returns the images of the containers the named
+// Stack's services run, as Docker reports them (ListStackServices).
+// ListStacks' images can be another Stack's: with two Stacks on one
+// server whose compose services have the same name - a web frontend's
+// deploy Stacks of staging and production, both on Komodo's LXC - it
+// reports one container's image for both (urbforge/urbex-cli#208).
+// A service without a container is left out.
+func (c *Client) StackContainerImages(ctx context.Context, name string) ([]string, error) {
+	var items []struct {
+		Container *struct {
+			Image string `json:"image"`
+		} `json:"container"`
+	}
+	if err := c.call(ctx, "read", "ListStackServices", map[string]any{"stack": name}, &items); err != nil {
+		return nil, fmt.Errorf("listing the services of komodo stack %s: %w", name, err)
+	}
+	var images []string
+	for _, it := range items {
+		if it.Container != nil && it.Container.Image != "" {
+			images = append(images, it.Container.Image)
+		}
+	}
+	return images, nil
+}
+
 // DestroyStack takes the named Stack's containers down (`compose down`)
 // and waits for it, if the Stack exists.
 func (c *Client) DestroyStack(ctx context.Context, name string) error {
