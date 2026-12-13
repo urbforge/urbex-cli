@@ -213,6 +213,64 @@ func TestCompose_ExtraEnvironment(t *testing.T) {
 	}
 }
 
+// A runtime: java application's JVM is sized on its own memory, not the
+// node's (urbforge/urbex-cli#202): MaxRAM in a defaults file the user's
+// config.env overrides, loaded before it.
+func TestWriteService_JavaHeapSizedOnItsMemory(t *testing.T) {
+	repo := Repo{Path: t.TempDir()}
+	svc := manifest.Service{Name: "api", Runtime: "java", Port: 8080, Resources: &manifest.Resources{Memory: "2Gi"}}
+	if err := repo.WriteService("staging", "a", svc, "reg/a-api", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(repo.Path, "environments/staging/a/api")
+	defaults, err := os.ReadFile(filepath.Join(dir, DefaultsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(defaults), "\nJDK_JAVA_OPTIONS=-XX:MaxRAM=1792m\n") {
+		t.Errorf("defaults lack the JVM's MaxRAM:\n%s", defaults)
+	}
+	compose, _ := os.ReadFile(filepath.Join(dir, ComposeFile))
+	if !strings.Contains(string(compose), "    env_file:\n      - "+DefaultsFile+"\n      - "+ConfigFile+"\n") {
+		t.Errorf("compose doesn't load the defaults before config.env:\n%s", compose)
+	}
+	if strings.Contains(string(compose), JavaOptionsVar) {
+		t.Errorf("compose sets %s itself, over the user's config:\n%s", JavaOptionsVar, compose)
+	}
+
+	// No longer java: the defaults go.
+	svc.Runtime = "go"
+	if err := repo.WriteService("staging", "a", svc, "reg/a-api", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, DefaultsFile)); !os.IsNotExist(err) {
+		t.Errorf("a go application keeps %s (err %v)", DefaultsFile, err)
+	}
+	compose, _ = os.ReadFile(filepath.Join(dir, ComposeFile))
+	if strings.Contains(string(compose), DefaultsFile) {
+		t.Errorf("a go application's compose loads %s:\n%s", DefaultsFile, compose)
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		svc  manifest.Service
+		want string
+	}{
+		{"java, default 1Gi", manifest.Service{Runtime: "java"}, "-XX:MaxRAM=768m"},
+		{"java, 4Gi", manifest.Service{Runtime: "java", Resources: &manifest.Resources{Memory: "4Gi"}}, "-XX:MaxRAM=3840m"},
+		{"java, 384Mi keeps half", manifest.Service{Runtime: "java", Resources: &manifest.Resources{Memory: "384Mi"}}, "-XX:MaxRAM=192m"},
+		{"go", manifest.Service{Runtime: "go"}, ""},
+		{"a published image", manifest.Service{Image: "docker.io/library/tomcat", Version: "11"}, ""},
+	} {
+		got := Defaults(tc.svc)[JavaOptionsVar]
+		if got != tc.want {
+			t.Errorf("%s: %s = %q, want %q", tc.name, JavaOptionsVar, got, tc.want)
+		}
+	}
+}
+
 // A project's containers carry the labels the telemetry agent tags their
 // logs and metrics with (ADR-0027) - the web frontend's too, which runs
 // on the platform's builder.
