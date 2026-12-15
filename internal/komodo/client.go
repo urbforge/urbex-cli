@@ -702,6 +702,22 @@ func (c *Client) ProcedureTriggers(ctx context.Context, name string) (webhook, s
 	return p.Config.WebhookEnabled, p.Config.ScheduleEnabled, nil
 }
 
+// ProcedureState reports whether the named Procedure exists and whether
+// a run of it is in progress.
+func (c *Client) ProcedureState(ctx context.Context, name string) (exists, running bool, err error) {
+	if exists, err = c.resourceExists(ctx, "Procedure", name); err != nil || !exists {
+		return exists, false, err
+	}
+	var st struct {
+		Running json.RawMessage `json:"running"`
+	}
+	if err := c.call(ctx, "read", "GetProcedureActionState", map[string]string{"procedure": name}, &st); err != nil {
+		return true, false, fmt.Errorf("reading komodo procedure %s: %w", name, err)
+	}
+	v := strings.TrimSpace(string(st.Running))
+	return true, v != "" && v != "false" && v != "0" && v != "null", nil
+}
+
 // RunProcedure starts the named procedure without waiting for it.
 func (c *Client) RunProcedure(ctx context.Context, name string) error {
 	if err := c.call(ctx, "execute", "RunProcedure", map[string]string{"procedure": name}, nil); err != nil {

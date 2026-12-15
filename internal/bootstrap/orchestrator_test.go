@@ -92,6 +92,11 @@ type fakePlatform struct {
 	actions              map[string]komodo.ActionConfig
 	variables            map[string]string
 	procedures           map[string]komodo.ProcedureConfig
+	ensuredTriggers      []bool   // the GitOps Procedure's webhook as EnsureProcedure set it
+	triggers             []bool   // SetProcedureTriggers' calls
+	procRunning          int      // ProcedureState reports a run in progress this many times
+	procRuns             int      // RunProcedure's calls
+	komodoDown           bool     // the first WaitReady fails: Komodo down when bootstrap starts
 	deleted              []string // "Kind name" of the resources and variables deleted
 	technitiumZones      []string
 	deletedZones         []string
@@ -183,7 +188,13 @@ func (d *fakeTechnitium) SetRecord(ctx context.Context, zone, name, ip string) e
 
 type fakeKomodo struct{ f *fakePlatform }
 
-func (k *fakeKomodo) WaitReady(ctx context.Context, timeout time.Duration) error { return nil }
+func (k *fakeKomodo) WaitReady(ctx context.Context, timeout time.Duration) error {
+	if k.f.komodoDown {
+		k.f.komodoDown = false // up once Ansible has run
+		return errors.New("komodo: connection refused")
+	}
+	return nil
+}
 func (k *fakeKomodo) Login(ctx context.Context, user, password string) (string, error) {
 	return "jwt", nil
 }
@@ -217,6 +228,31 @@ func (k *fakeKomodo) EnsureProcedure(ctx context.Context, name string, cfg komod
 		k.f.procedures = map[string]komodo.ProcedureConfig{}
 	}
 	k.f.procedures[name] = cfg
+	if name == GitOpsProcedure {
+		k.f.ensuredTriggers = append(k.f.ensuredTriggers, cfg.WebhookEnabled)
+	}
+	return nil
+}
+func (k *fakeKomodo) SetProcedureTriggers(ctx context.Context, name string, enabled bool) error {
+	cfg, ok := k.f.procedures[name]
+	if !ok {
+		return errors.New("no procedure " + name)
+	}
+	cfg.WebhookEnabled, cfg.ScheduleEnabled = enabled, enabled
+	k.f.procedures[name] = cfg
+	k.f.triggers = append(k.f.triggers, enabled)
+	return nil
+}
+func (k *fakeKomodo) ProcedureState(ctx context.Context, name string) (bool, bool, error) {
+	_, ok := k.f.procedures[name]
+	if ok && k.f.procRunning > 0 {
+		k.f.procRunning--
+		return true, true, nil
+	}
+	return ok, false, nil
+}
+func (k *fakeKomodo) RunProcedure(ctx context.Context, name string) error {
+	k.f.procRuns++
 	return nil
 }
 func (k *fakeKomodo) DeleteVariable(ctx context.Context, name string) error {

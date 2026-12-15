@@ -175,6 +175,9 @@ type KomodoAPI interface {
 	EnsureAction(ctx context.Context, name string, cfg komodo.ActionConfig) error
 	EnsureVariable(ctx context.Context, name, value string, secret bool) error
 	EnsureProcedure(ctx context.Context, name string, cfg komodo.ProcedureConfig) error
+	SetProcedureTriggers(ctx context.Context, name string, enabled bool) error
+	ProcedureState(ctx context.Context, name string) (exists, running bool, err error)
+	RunProcedure(ctx context.Context, name string) error
 	DeleteVariable(ctx context.Context, name string) error
 	DeleteResource(ctx context.Context, kind, name string) error
 	WaitServers(ctx context.Context, names []string, timeout time.Duration) ([]string, error)
@@ -401,11 +404,12 @@ func (o *Orchestrator) setupPlatform(ctx context.Context, clients Clients, gitop
 	// On every push to the GitOps repo (its webhook), and every 15
 	// minutes regardless: the periodic run converges anything a webhook
 	// missed.
+	// Off while bootstrap holds it, turned on when it ends (gitops.go).
 	gitops := komodo.ProcedureConfig{
-		WebhookEnabled:  true,
+		WebhookEnabled:  !o.gitopsHeld,
 		ScheduleFormat:  "Cron",
 		Schedule:        "0 */15 * * * *",
-		ScheduleEnabled: true,
+		ScheduleEnabled: !o.gitopsHeld,
 		Stages: []komodo.Stage{
 			komodo.NewStage("Deploy changed stacks", "BatchDeployStackIfChanged", "pattern", []string{GitOpsStacksPattern}),
 		},
@@ -413,6 +417,7 @@ func (o *Orchestrator) setupPlatform(ctx context.Context, clients Clients, gitop
 	if err := k.EnsureProcedure(ctx, GitOpsProcedure, gitops); err != nil {
 		return err
 	}
+	o.gitopsEnsured = true
 	if err := o.setupBackups(ctx, k); err != nil {
 		return err
 	}
