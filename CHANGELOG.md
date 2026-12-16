@@ -20,6 +20,15 @@ here.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-16
+
+<!-- The intro: a paragraph for users - what this release brings, and what to read first (Breaking, Upgrading). Then edit the draft below. -->
+
+### Fixed
+
+- **Size a runtime: java app's JVM on its own memory, not the node's** (#210): a `runtime: java` application's JVM now sizes its heap on the application's memory (`resources.memory`), not on the Proxmox node's, so it no longer grows past its LXC, swaps or gets OOM-killed. With the default 1 GiB the heap is at most 192 MiB: raise `resources.memory`, or set `-Xmx` in `JAVA_TOOL_OPTIONS` in `config.env`.
+- **Pause the GitOps Procedure while bootstrap deploys, as apply does** (#212): `urbex bootstrap` pauses the `urbex-gitops` Procedure while it runs, as `urbex apply` does. An upgrade from 0.2.0 no longer stops on *Stack busy* (`urbex-keycloak`) when the Procedure deploys Keycloak meanwhile. `urbex apply` and `urbex bootstrap` also wait for a run of the Procedure already in progress before they deploy.
+
 ## [0.3.0] - 2026-12-11
 
 Backups: every day, the platform's and the projects' machines on
@@ -267,7 +276,8 @@ A preview: no backups of the platform yet, Proxmox only, a single
 operator. See the
 [known limitations](https://github.com/urbforge/urbex/blob/main/docs/known-limitations.md).
 
-[Unreleased]: https://github.com/urbforge/urbex-cli/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/urbforge/urbex-cli/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/urbforge/urbex-cli/releases/tag/v0.3.1
 [0.3.0]: https://github.com/urbforge/urbex-cli/releases/tag/v0.3.0
 [0.2.0]: https://github.com/urbforge/urbex-cli/releases/tag/v0.2.0
 [0.1.0]: https://github.com/urbforge/urbex-cli/releases/tag/v0.1.0
