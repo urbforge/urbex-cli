@@ -1134,6 +1134,9 @@ func (r *Rollout) stackConfig(name string, t Target, svc manifest.Service) komod
 		{Path: envrepo.ConfigFile, Requires: "Redeploy"},
 		{Path: envrepo.SecretsFile, Requires: "Redeploy"},
 	}
+	if envrepo.Defaults(svc) != nil {
+		configFiles = append(configFiles, komodo.ConfigFile{Path: envrepo.DefaultsFile, Requires: "Redeploy"})
+	}
 	var ignore []string
 	if links := t.Links[svc.Name]; links != nil {
 		configFiles = append(configFiles,

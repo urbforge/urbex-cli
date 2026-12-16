@@ -1036,3 +1036,18 @@ func TestWriteEnv_Groups(t *testing.T) {
 		t.Errorf("telemetry agents = %v, want one per machine", agents)
 	}
 }
+
+// A runtime: java application's Stack redeploys when its defaults file
+// (its JVM's memory, urbforge/urbex-cli#202) changes; a go one has none.
+func TestStackConfig_JavaTracksItsDefaults(t *testing.T) {
+	r := newRollout(&fakeGitea{}, &fakeKomodo{}, &fakeGit{})
+	tg := Target{Project: "p", Env: "staging"}
+	java := r.stackConfig("p-api-staging", tg, manifest.Service{Name: "api", Runtime: "java", Port: 8080})
+	if n := len(java.ConfigFiles); n != 3 || java.ConfigFiles[2] != (komodo.ConfigFile{Path: envrepo.DefaultsFile, Requires: "Redeploy"}) {
+		t.Errorf("java Stack's config files = %+v, want config, secrets and %s", java.ConfigFiles, envrepo.DefaultsFile)
+	}
+	goSvc := r.stackConfig("p-api-staging", tg, manifest.Service{Name: "api", Runtime: "go", Port: 8080})
+	if len(goSvc.ConfigFiles) != 2 {
+		t.Errorf("go Stack's config files = %+v, want config and secrets", goSvc.ConfigFiles)
+	}
+}

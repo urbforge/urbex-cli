@@ -23,7 +23,8 @@ COPY --from=build /app.jar /app/app.jar
 # intrinsic corrupted memory on CPUs with AVX-512 VBMI. The JRE above has
 # the fix; the intrinsic stays off as a second line, at no cost worth
 # measuring. The JVM reads JAVA_TOOL_OPTIONS; an app that sets its own
-# replaces it.
+# replaces it. The heap's limit is not here: urbex sets it at deploy
+# time from the app's memory, in JDK_JAVA_OPTIONS (urbforge/urbex-cli#202).
 ENV JAVA_TOOL_OPTIONS="-XX:-UseBASE64Intrinsics"
 RUN useradd --no-create-home app
 USER app
