@@ -101,10 +101,13 @@ services:
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
       - "3000:3000"
-    # Technitium first, as every LXC; a forwarder only when Technitium
-    # doesn't answer - Docker's resolver tries them in turn, and Grafana
-    # sees only it - so that the alert saying Technitium is down still
-    # reaches Telegram, Discord or the webhook (urbforge/urbex-cli#185).
+    # The one exception to "Technitium only" (ADR-0027; Teg, 2026-12-16):
+    # Technitium first, then the first forwarder, so that the alert saying
+    # Technitium is down still reaches Telegram, Discord or the webhook
+    # (urbforge/urbex-cli#185). The musl race of #182 doesn't apply: the
+    # servers go to Docker's embedded resolver, the only one the container
+    # sees, which asks them in turn - the forwarder only when Technitium
+    # doesn't answer - and returns Technitium's NXDOMAIN as it is.
     dns:
       - ${URBEX_TECHNITIUM_IP:?urbex bootstrap sets it}
       - ${URBEX_DNS_FALLBACK:?urbex bootstrap sets it}
