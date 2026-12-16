@@ -20,6 +20,7 @@ internal/tfstate/            reconciles Terraform state with the LXCs that exist
 internal/forge/              minimal client of the forge, Forgejo (tokens, org, repos, webhooks, tags, registry lookups)
 internal/komodo/             minimal Komodo v2 API client (keys, accounts, servers, builds, stacks, actions, procedures)
 internal/gitsync/            git commit/push helpers (GitOps repo, a project's main branch)
+internal/gitopspause/        holds the GitOps Procedure off while apply or bootstrap deploys, and turns it back on
 internal/rollout/            a project's Builds and an environment's Stacks on Komodo; releases; waiting for deploys
 internal/envrepo/            the environments/ tree of the GitOps repo: compose files, versions, configuration
 internal/secrets/            SOPS-encrypted secrets files (age recipient, sops invocation)

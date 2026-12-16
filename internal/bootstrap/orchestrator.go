@@ -73,6 +73,11 @@ type Orchestrator struct {
 	// backup run it restores.
 	restore    *RestoreOptions
 	restoreRun restore.Run
+	// gitopsHeld: bootstrap holds the GitOps Procedure off while it runs,
+	// so setupPlatform ensures it off; gitopsEnsured: setupPlatform has
+	// created or updated it, so the end of bootstrap turns it back on
+	// (gitops.go, urbforge/urbex-cli#211).
+	gitopsHeld, gitopsEnsured bool
 }
 
 // Options controls a single Run.
@@ -183,6 +188,19 @@ func (o *Orchestrator) Run(ctx context.Context, opts Options) error {
 	}
 	tfEnv := []string{"TF_VAR_proxmox_api_token=" + o.Credentials.ProxmoxToken}
 
+	clients := o.Clients
+	if clients.Gitea == nil || clients.Komodo == nil || clients.SyncRepo == nil {
+		clients = DefaultClients()
+	}
+	// From here bootstrap deploys the platform's Stacks itself, in order:
+	// the GitOps Procedure doesn't run on its own until it is done
+	// (urbforge/urbex-cli#211).
+	resume, err := o.holdGitOps(ctx, clients, ep.KomodoURL)
+	if err != nil {
+		return err
+	}
+	defer resume()
+
 	o.Progress.Begin(PhaseLXCs)
 	if err := o.Runner.Run(ctx, Command{Dir: tfDir, Name: "terraform", Args: []string{"init"}, Env: tfEnv}); err != nil {
 		return fmt.Errorf("terraform init: %w", err)
@@ -214,11 +232,6 @@ func (o *Orchestrator) Run(ctx context.Context, opts Options) error {
 		if !o.filesReady {
 			return errShareNotBound
 		}
-	}
-
-	clients := o.Clients
-	if clients.Gitea == nil || clients.Komodo == nil || clients.SyncRepo == nil {
-		clients = DefaultClients()
 	}
 
 	ansibleArgs := []string{"-i", "inventory.yml", "playbook.yml"}

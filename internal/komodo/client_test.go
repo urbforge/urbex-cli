@@ -536,6 +536,36 @@ func TestProcedureTriggers_ReadsBothSwitches(t *testing.T) {
 	}
 }
 
+// urbforge/urbex-cli#211: a missing Procedure, an idle one, a run in
+// progress (Komodo counts the runs).
+func TestProcedureState(t *testing.T) {
+	for _, tc := range []struct {
+		list, state             string
+		wantExists, wantRunning bool
+	}{
+		{`[]`, ``, false, false},
+		{`[{"name":"urbex-gitops"}]`, `{"running":false}`, true, false},
+		{`[{"name":"urbex-gitops"}]`, `{"running":1}`, true, true},
+		{`[{"name":"urbex-gitops"}]`, `{"running":true}`, true, true},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/read/ListProcedures":
+				w.Write([]byte(tc.list))
+			case "/read/GetProcedureActionState":
+				w.Write([]byte(tc.state))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		exists, running, err := New(server.URL, "k", "s").ProcedureState(context.Background(), "urbex-gitops")
+		server.Close()
+		if err != nil || exists != tc.wantExists || running != tc.wantRunning {
+			t.Errorf("%s %s: got %v, %v, %v - want %v, %v", tc.list, tc.state, exists, running, err, tc.wantExists, tc.wantRunning)
+		}
+	}
+}
+
 // A server whose new key was just accepted reconnects: Komodo may read
 // it Ok, then unreachable, then Ok. WaitServers returns only once it was
 // Ok in two polls in a row (urbforge/urbex-cli#197).
