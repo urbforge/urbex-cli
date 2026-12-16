@@ -1069,8 +1069,10 @@ for g in json.load(sys.stdin)[\"data\"][\"groups\"]:
   [ "$(alert_state)" = inactive ] || fail "the Technitium alert should be provisioned and inactive, is \"$(alert_state)\""
 
   on "cd /opt/urbex && docker compose stop technitium" >/dev/null 2>&1 || fail "stopping Technitium failed"
+  stopped=$(date +%s)
   trap "on \"cd /opt/urbex && docker compose start technitium\" >/dev/null 2>&1" EXIT
-  urbex doctor >/tmp/doctor.log 2>&1 && fail "doctor should fail while Technitium is down"
+  urbex doctor >/tmp/doctor.log 2>&1 || true
+  sed -n "/^dns:/,/^\$/p" /tmp/doctor.log
   grep -qE "^  fail +technitium +doesn.t answer at $NET.202:53.*only nameserver" /tmp/doctor.log || fail "doctor should say Technitium is down and every machine depends on it: $(grep -A1 -E "^dns:" /tmp/doctor.log; grep -A1 technitium /tmp/doctor.log)"
   grep -q "docker compose up -d" /tmp/doctor.log || fail "doctor should say how to start it again"
   _deadline=$(( $(date +%s) + 480 ))
@@ -1080,14 +1082,18 @@ for g in json.load(sys.stdin)[\"data\"][\"groups\"]:
     sleep 15
   done
   fired=$(date +%s)
+  echo "ok: doctor says Technitium is down; the alert fired $(( fired - stopped ))s after it stopped"
 
   on "cd /opt/urbex && docker compose start technitium" >/dev/null 2>&1 || fail "starting Technitium failed"
   trap - EXIT
+  # The whole report never passes here: the Proxmox API is a stub. The
+  # dns group does.
+  dns_ok() { urbex doctor >/tmp/doctor.log 2>&1; grep -qE "^  ok +internal names" /tmp/doctor.log && grep -qE "^  ok +external names" /tmp/doctor.log; }
   for _ in $(seq 1 24); do
-    urbex doctor >/tmp/doctor.log 2>&1 && break
+    dns_ok && break
     sleep 5
   done
-  urbex doctor >/tmp/doctor.log 2>&1 || fail "doctor should pass once Technitium answers again: $(grep -E "^  fail" /tmp/doctor.log)"
+  dns_ok || fail "doctor should resolve both names once Technitium answers again: $(grep -A1 -E "^  [a-z]+ +(technitium|internal names|external names)" /tmp/doctor.log)"
   _deadline=$(( $(date +%s) + 300 ))
   until [ "$(alert_state)" = inactive ]; do
     [ "$(date +%s)" -ge "$_deadline" ] && fail "the Technitium alert should resolve within 5 minutes, is \"$(alert_state)\""

@@ -89,4 +89,9 @@ func TestServerResolver_AsksOnlyTheServer(t *testing.T) {
 	if err == nil {
 		t.Fatal("a lookup through a server that doesn't answer succeeded: it went to another resolver")
 	}
+	// The error names the name, not this machine's nameserver (Go's
+	// "lookup x on <resolv.conf's server>" would mislead).
+	if !strings.HasPrefix(err.Error(), "github.com: ") || strings.Contains(err.Error(), " on ") {
+		t.Errorf("error = %q", err)
+	}
 }

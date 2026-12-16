@@ -2,6 +2,8 @@ package doctor
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -32,7 +34,18 @@ func (s ServerResolver) LookupHost(ctx context.Context, server, name string) ([]
 	defer cancel()
 	// A trailing dot: the name as it is, never with this machine's search
 	// domains appended.
-	return r.LookupHost(ctx, strings.TrimSuffix(name, ".")+".")
+	ips, err := r.LookupHost(ctx, strings.TrimSuffix(name, ".")+".")
+	// Go's error names the nameserver of this machine's resolv.conf, not
+	// the one Dial reached: keep the name and the cause.
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		cause := dnsErr.Err
+		if dnsErr.IsNotFound {
+			cause = "no such name"
+		}
+		return nil, fmt.Errorf("%s: %s", strings.TrimSuffix(name, "."), cause)
+	}
+	return ips, err
 }
 
 // DNSTarget is what the DNS check asks, and whom.
