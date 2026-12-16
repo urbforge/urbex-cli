@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +47,9 @@ template and bridge exist, the token has the privileges urbex needs, and the opt
 read-only token for the node's metrics); and,
 with Cloudflare in the config, the token and the zone; with
 observability.alerts, the channels' credentials; with Komodo's keys,
-that the GitOps Procedure isn't left paused by an interrupted apply; and,
+that the GitOps Procedure isn't left paused by an interrupted apply; once
+the platform exists, that Technitium - every LXC's only nameserver -
+answers an internal name and an external one; and,
 run in a project's
 folder, that its urbex.yaml is committed in a git repository and, when
 it declares devices, that each application's LXC has them.
@@ -124,6 +127,15 @@ docs/reference/cli.md in urbforge/urbex.`,
 			if cfg != nil && creds.KomodoAPIKey != "" && creds.KomodoAPISecret != "" {
 				if ep, err := bootstrap.EndpointsFor(cfg); err == nil {
 					doctor.GitOpsChecks(ctx, komodo.New(ep.KomodoURL, creds.KomodoAPIKey, creds.KomodoAPISecret), r)
+				}
+			}
+			// Technitium, once the platform has it (its token is stored by
+			// the bootstrap that creates it): every LXC's only nameserver.
+			if cfg != nil && creds.TechnitiumToken != "" {
+				if ep, err := bootstrap.EndpointsFor(cfg); err == nil {
+					forge, _ := url.Parse(ep.GiteaURL)
+					doctor.DNSChecks(ctx, doctor.ServerResolver{}, doctor.DNSTarget{Server: ep.TechnitiumIP,
+						Internal: cfg.InternalName("git"), InternalIP: forge.Hostname(), External: bootstrap.DNSProbeExternal}, r)
 				}
 			}
 			var cf doctor.CloudflareReader

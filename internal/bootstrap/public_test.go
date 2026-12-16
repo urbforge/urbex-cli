@@ -5,10 +5,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/urbforge/urbex-cli/internal/cloudflare"
 	"github.com/urbforge/urbex-cli/internal/cloudflare/cloudflaretest"
@@ -476,6 +479,53 @@ func TestBaseServicesAreInTheCatalog(t *testing.T) {
 	}
 }
 
+// Technitium's probe (urbforge/urbex-cli#185): blackbox-exporter asks
+// Technitium, at its address, for the forge's internal name, which must
+// answer with the forge's address, and for an external name; Grafana
+// gets Technitium and a forwarder for when it doesn't answer.
+func TestRun_TechnitiumProbe(t *testing.T) {
+	dir := t.TempDir()
+	o, _, fp := newRunOrchestrator(t, &fakeProxmox{})
+	if err := o.Run(context.Background(), Options{GitOpsRepoPath: dir}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	env := fp.stacks["urbex-observability"].Environment
+	if !strings.Contains(env, "URBEX_TECHNITIUM_IP=192.168.1.202\n") || !strings.Contains(env, "URBEX_DNS_FALLBACK=192.168.1.1\n") {
+		t.Errorf("observability environment = %q", env)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "platform/observability/blackbox.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Modules map[string]struct {
+			Prober string `yaml:"prober"`
+			DNS    struct {
+				QueryName string `yaml:"query_name"`
+				Validate  struct {
+					Match []string `yaml:"fail_if_none_matches_regexp"`
+				} `yaml:"validate_answer_rrs"`
+			} `yaml:"dns"`
+		} `yaml:"modules"`
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf("blackbox.yml: %v\n%s", err, data)
+	}
+	internal, external := cfg.Modules["dns_internal"], cfg.Modules["dns_external"]
+	if internal.Prober != "dns" || internal.DNS.QueryName != o.Config.InternalName("git") || external.DNS.QueryName != DNSProbeExternal {
+		t.Errorf("modules = %+v", cfg.Modules)
+	}
+	// The answer as blackbox-exporter prints it (miekg/dns): the forge's
+	// address matches, another doesn't.
+	if len(internal.DNS.Validate.Match) != 1 {
+		t.Fatalf("internal validation = %v", internal.DNS.Validate.Match)
+	}
+	re := regexp.MustCompile(internal.DNS.Validate.Match[0])
+	if !re.MatchString("git.urbex.example.com.\t300\tIN\tA\t192.168.1.200") || re.MatchString("git.urbex.example.com.\t300\tIN\tA\t192.168.1.2000") {
+		t.Errorf("regexp %s", re)
+	}
+}
+
 // The node's metrics (urbforge/urbex-cli#94): with the read-only token,
 // pve-exporter's profile is on, reaching the node by its address, the
 // token's parts in the Stack's secrets; without it, the profile is
@@ -488,7 +538,7 @@ func TestRun_NodeMetricsWithTheMonitoringToken(t *testing.T) {
 	if err := o.Run(context.Background(), Options{GitOpsRepoPath: dir}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if env := fp.stacks["urbex-observability"].Environment; env != "COMPOSE_PROFILES=pve\nURBEX_PVE_NODE_IP=192.0.2.10\n" {
+	if env := fp.stacks["urbex-observability"].Environment; env != "COMPOSE_PROFILES=pve\nURBEX_PVE_NODE_IP=192.0.2.10\nURBEX_TECHNITIUM_IP=192.168.1.202\nURBEX_DNS_FALLBACK=192.168.1.1\n" {
 		t.Errorf("observability environment = %q", env)
 	}
 	secrets, _ := os.ReadFile(filepath.Join(dir, "platform/observability/secrets.sops.env"))
@@ -506,7 +556,7 @@ func TestRun_NodeMetricsWithTheMonitoringToken(t *testing.T) {
 	if err := o2.Run(context.Background(), Options{GitOpsRepoPath: t.TempDir()}); err != nil {
 		t.Fatalf("Run without the token: %v", err)
 	}
-	if env := fp2.stacks["urbex-observability"].Environment; env != "COMPOSE_PROFILES=\nURBEX_PVE_NODE_IP=\n" {
+	if env := fp2.stacks["urbex-observability"].Environment; env != "COMPOSE_PROFILES=\nURBEX_PVE_NODE_IP=\nURBEX_TECHNITIUM_IP=192.168.1.202\nURBEX_DNS_FALLBACK=192.168.1.1\n" {
 		t.Errorf("without the token, environment = %q", env)
 	}
 

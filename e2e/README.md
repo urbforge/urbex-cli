@@ -50,6 +50,7 @@ file's order, whatever order you name them in.
 | `reconciler`, `reboot`, `reconciler-destroy` | `linked`, then each the one before it |
 | `group` | the platform; it destroys a `site`, `shop` or `box` an earlier run left |
 | `network` | the platform; it destroys a `site`, `shop`, `box` or `vpn` an earlier run left |
+| `technitium` | the platform; it stops Technitium for about five minutes, then starts it again |
 | `backups` | the platform, built by a run that has this step (its machines bind the node's share); it switches the file layer on, then off again |
 | `restore-platform` | as `backups`: it switches the file layer on, backs up, restores, then switches it off again |
 

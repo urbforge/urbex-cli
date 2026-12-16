@@ -44,6 +44,27 @@ services:
     extra_hosts:
       - "pve-node:${URBEX_PVE_NODE_IP:-127.0.0.1}"
 
+  # Asks Technitium, at its address (URBEX_TECHNITIUM_IP, from the Stack's
+  # environment), for an internal name and an external one, as every LXC
+  # does (urbforge/urbex-cli#185): Prometheus scrapes the result inside
+  # the Stack's network, and Grafana alerts when Technitium stops
+  # answering. blackbox.yml, written by urbex, names what it asks.
+  blackbox-exporter:
+    image: docker.io/prom/blackbox-exporter:v0.30.0
+    labels:
+      urbex.kind: "platform"
+      urbex.service: "blackbox-exporter"
+    restart: unless-stopped
+    # Only for URBEX_STACK_FILES: a changed blackbox.yml recreates it.
+    env_file:
+      - config.env
+    command:
+      - --config.file=/etc/blackbox/blackbox.yml
+    volumes:
+      - ./blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    extra_hosts:
+      - "technitium:${URBEX_TECHNITIUM_IP:-127.0.0.1}"
+
   loki:
     image: docker.io/grafana/loki:3.7.8
     labels:
@@ -80,6 +101,13 @@ services:
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
       - "3000:3000"
+    # Technitium first, as every LXC; a forwarder only when Technitium
+    # doesn't answer - Docker's resolver tries them in turn, and Grafana
+    # sees only it - so that the alert saying Technitium is down still
+    # reaches Telegram, Discord or the webhook (urbforge/urbex-cli#185).
+    dns:
+      - ${URBEX_TECHNITIUM_IP:?urbex bootstrap sets it}
+      - ${URBEX_DNS_FALLBACK:?urbex bootstrap sets it}
     depends_on:
       - prometheus
       - loki

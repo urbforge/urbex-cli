@@ -124,6 +124,13 @@ var Catalog = []Service{
 	// it publishes nothing on the LXC, and calls only the node.
 	{Name: "pve-exporter", Kind: KindPlatform, LXC: "observability", Deploy: DeployGitOps, Provides: []string{"node-metrics"},
 		OutboundOnly: true},
+	// Asks Technitium for an internal name and an external one, as every
+	// LXC does, for Grafana's alert when it stops answering
+	// (urbforge/urbex-cli#185). Prometheus scrapes it inside the Stack's
+	// network, so the alert doesn't depend on the DNS it watches: it
+	// publishes nothing on the LXC, and calls only Technitium.
+	{Name: "blackbox-exporter", Kind: KindPlatform, LXC: "observability", Deploy: DeployGitOps, Provides: []string{"dns-probe"},
+		OutboundOnly: true},
 	{Name: "loki", Kind: KindPlatform, LXC: "observability", Deploy: DeployGitOps, Provides: []string{"logs"},
 		Endpoints: []Endpoint{
 			{Label: "loki", Port: 3100, Exposure: ExposureAccess},

@@ -167,3 +167,78 @@ func TestAlertRules_Backups(t *testing.T) {
 		t.Errorf("stale: a machine never backed up counts from its layer's start, by machine and layer: %s", expr)
 	}
 }
+
+// Technitium's alert (urbex-cli#185): Prometheus' job technitium probes it
+// through blackbox-exporter, in the Stack's network; the rule fires when
+// neither name answers for a few minutes; Grafana reaches its channels
+// through a forwarder while Technitium is down.
+func TestAlertRules_Technitium(t *testing.T) {
+	var rule *alertRule
+	for _, r := range allRules(t) {
+		if r.UID == "urbex-technitium-down" {
+			rule = &r
+		}
+	}
+	if rule == nil {
+		t.Fatal("no rule urbex-technitium-down")
+	}
+	if !strings.Contains(rule.Data[0].Model.Expr, `probe_success{job="technitium"}`) || rule.Labels["severity"] != "critical" ||
+		rule.Labels["service"] != "technitium" || rule.For == "" || rule.For == "0s" {
+		t.Errorf("rule = %+v", rule)
+	}
+	var prom struct {
+		ScrapeConfigs []struct {
+			JobName       string `yaml:"job_name"`
+			MetricsPath   string `yaml:"metrics_path"`
+			StaticConfigs []struct {
+				Labels map[string]string `yaml:"labels"`
+			} `yaml:"static_configs"`
+			RelabelConfigs []struct {
+				TargetLabel string `yaml:"target_label"`
+				Replacement string `yaml:"replacement"`
+			} `yaml:"relabel_configs"`
+		} `yaml:"scrape_configs"`
+	}
+	readYAML(t, "stacks/observability/prometheus.yml", &prom)
+	found := false
+	for _, j := range prom.ScrapeConfigs {
+		if j.JobName != "technitium" {
+			continue
+		}
+		found = true
+		var modules []string
+		for _, s := range j.StaticConfigs {
+			modules = append(modules, s.Labels["__param_module"])
+		}
+		if j.MetricsPath != "/probe" || strings.Join(modules, ",") != "dns_internal,dns_external" {
+			t.Errorf("job technitium: path %s, modules %v", j.MetricsPath, modules)
+		}
+		address := ""
+		for _, r := range j.RelabelConfigs {
+			if r.TargetLabel == "__address__" {
+				address = r.Replacement
+			}
+		}
+		if address != "blackbox-exporter:9115" {
+			t.Errorf("job technitium scrapes %q, want blackbox-exporter by name in the Stack's network", address)
+		}
+	}
+	if !found {
+		t.Error("prometheus.yml has no job technitium")
+	}
+	var compose struct {
+		Services map[string]struct {
+			DNS        []string `yaml:"dns"`
+			ExtraHosts []string `yaml:"extra_hosts"`
+			Volumes    []string `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	readYAML(t, "stacks/observability/compose.yaml", &compose)
+	bb := compose.Services["blackbox-exporter"]
+	if len(bb.ExtraHosts) != 1 || !strings.HasPrefix(bb.ExtraHosts[0], "technitium:${URBEX_TECHNITIUM_IP") || len(bb.Volumes) != 1 || !strings.HasPrefix(bb.Volumes[0], "./blackbox.yml:") {
+		t.Errorf("blackbox-exporter = %+v", bb)
+	}
+	if dns := compose.Services["grafana"].DNS; len(dns) != 2 || !strings.Contains(dns[0], "URBEX_TECHNITIUM_IP") || !strings.Contains(dns[1], "URBEX_DNS_FALLBACK") {
+		t.Errorf("grafana dns = %v: Technitium first, then a forwarder", dns)
+	}
+}
