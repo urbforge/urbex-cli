@@ -20,7 +20,7 @@ here.
 
 ## [Unreleased]
 
-## [0.3.1] - 2026-12-16
+## [0.3.1] - 2026-12-17
 
 Fixes: a `runtime: java` application's JVM sized on the application's
 memory instead of the Proxmox node's, and `urbex bootstrap` pausing the
