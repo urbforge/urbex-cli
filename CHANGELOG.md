@@ -20,6 +20,29 @@ here.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-17
+
+Fixes: a `runtime: java` application's JVM sized on the application's
+memory instead of the Proxmox node's, and `urbex bootstrap` pausing the
+GitOps Procedure as `urbex apply` does, so that it no longer stops on
+*Stack busy*. Moving from 0.3.0 changes nothing on the platform: read
+Upgrading for the `runtime: java` applications.
+
+### Upgrading
+
+From 0.3.0 (urbforge/urbex `docs/upgrading.md`, *From 0.3.0 to 0.3.1*):
+upgrade the tools, then run `urbex apply <env>` for each environment
+with a `runtime: java` application. Its heap then follows
+`resources.memory`: with the default 1 GiB it is at most 192 MiB, where
+until now it was sized on the node's memory. If the application needs
+more, raise `resources.memory`, or set `-Xmx` in `JAVA_TOOL_OPTIONS` in
+its `config.env`. Other environments, and the platform, need nothing.
+
+### Fixed
+
+- **A `runtime: java` application's JVM is sized on its own memory, not the node's** (#210, #202): a `runtime: java` application's JVM now sizes its heap on the application's memory (`resources.memory`), not on the Proxmox node's, so it no longer grows past its LXC, swaps or gets OOM-killed. With the default 1 GiB the heap is at most 192 MiB: raise `resources.memory`, or set `-Xmx` in `JAVA_TOOL_OPTIONS` in `config.env`.
+- **`urbex bootstrap` pauses the GitOps Procedure while it deploys, as `urbex apply` does** (#212, #211): `urbex bootstrap` pauses the `urbex-gitops` Procedure while it runs, as `urbex apply` does. An upgrade from 0.2.0 no longer stops on *Stack busy* (`urbex-keycloak`) when the Procedure deploys Keycloak meanwhile. `urbex apply` and `urbex bootstrap` also wait for a run of the Procedure already in progress before they deploy.
+
 ## [0.3.0] - 2026-12-11
 
 Backups: every day, the platform's and the projects' machines on
@@ -267,7 +290,8 @@ A preview: no backups of the platform yet, Proxmox only, a single
 operator. See the
 [known limitations](https://github.com/urbforge/urbex/blob/main/docs/known-limitations.md).
 
-[Unreleased]: https://github.com/urbforge/urbex-cli/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/urbforge/urbex-cli/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/urbforge/urbex-cli/releases/tag/v0.3.1
 [0.3.0]: https://github.com/urbforge/urbex-cli/releases/tag/v0.3.0
 [0.2.0]: https://github.com/urbforge/urbex-cli/releases/tag/v0.2.0
 [0.1.0]: https://github.com/urbforge/urbex-cli/releases/tag/v0.1.0
