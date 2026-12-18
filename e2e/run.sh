@@ -377,6 +377,10 @@ step bootstrap "bootstrap: base services and platform setup" '
   # ... and on an OpenJDK with the fix (21.0.13.1 or later).
   kc_java=$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.203 "docker ps -q --filter label=urbex.service=keycloak | head -n1 | xargs -I{} docker exec {} java -version 2>&1" | sed -n '"'"'s/^openjdk version "\([0-9.]*\)".*/\1/p'"'"')
   [ "$(printf "%s\n21.0.13.1\n" "$kc_java" | sort -V | head -n1)" = 21.0.13.1 ] || fail "keycloak runs OpenJDK $kc_java, before the Java4Shell fix (21.0.13.1)"
+  # Keycloak 26.8.3 or later: the fix for CVE-2026-127227 and others
+  # (urbforge/urbex-cli#217).
+  kc_version=$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.203 "docker ps -q --filter label=urbex.service=keycloak | head -n1 | xargs -I{} docker exec {} cat /opt/keycloak/version.txt" | sed -n '"'"'s/^Keycloak - Version \([0-9.]*\).*/\1/p'"'"')
+  [ "$(printf "%s\n26.8.3\n" "$kc_version" | sort -V | head -n1)" = 26.8.3 ] || fail "keycloak runs $kc_version, before the security fixes of 26.8.3"
   for svc in keycloak observability; do
     grep -q "^sops_" /work/gitops/platform/$svc/secrets.sops.env || fail "platform/$svc/secrets.sops.env is not sops-encrypted"
   done
