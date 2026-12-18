@@ -83,6 +83,12 @@ func (o *Orchestrator) setupDNS(ctx context.Context, clients Clients, ep Endpoin
 	return nil
 }
 
+// DNSProbeExternal is the name outside the platform that urbex doctor
+// and Grafana's Technitium alert ask Technitium for: the registry most
+// images come from, so a failure means what the LXCs will hit first
+// (urbforge/urbex-cli#185).
+const DNSProbeExternal = "docker.io"
+
 // PlatformRecords maps every platform service's internal name to its
 // LXC's address, ips being the base services' by LXC hostname. Names of
 // services the platform doesn't run (the tunnel, without Cloudflare) are

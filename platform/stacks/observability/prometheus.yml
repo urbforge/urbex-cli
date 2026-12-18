@@ -28,6 +28,24 @@ scrape_configs:
       - source_labels: [id]
         regex: "(node|storage)/.+"
         action: keep
+  # Technitium, every LXC's only nameserver (urbforge/urbex-cli#185):
+  # blackbox-exporter asks it for an internal name and an external one,
+  # found by name in the Stack's network - not through Technitium.
+  - job_name: technitium
+    scrape_interval: 30s
+    metrics_path: /probe
+    static_configs:
+      - targets: ["technitium"]
+        labels: { __param_module: dns_internal, query: internal }
+      - targets: ["technitium"]
+        labels: { __param_module: dns_external, query: external }
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - target_label: instance
+        replacement: technitium
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
 # The LXCs' resource metrics are pushed by their telemetry agents (remote
 # write), labelled kind/service/host (and project/env for apps). Scraping
 # the services' own metrics (urbex.yaml's observability.metrics) is not

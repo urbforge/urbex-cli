@@ -1,0 +1,48 @@
+# Managed by urbex bootstrap (Stack urbex-observability, ADR-0027).
+#
+# Technitium is every LXC's only nameserver (urbforge/urbex-cli#182): when
+# it stops answering, no machine resolves any name, internal or external,
+# and image pulls, apt, the forge, Komodo and the applications all fail at
+# once (urbforge/urbex-cli#185). blackbox-exporter asks it for the forge's
+# internal name and for an external one every 30 seconds (Prometheus' job
+# technitium); Grafana reaches its channels through a forwarder meanwhile.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: urbex-dns
+    folder: urbex
+    interval: 1m
+    rules:
+      # Neither name answers: Technitium itself, its LXC or its service.
+      # One name failing alone is a record or a forwarder, which urbex
+      # doctor tells apart.
+      - uid: urbex-technitium-down
+        title: Technitium is not answering
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: urbex-prometheus
+            model:
+              refId: A
+              instant: true
+              expr: 'max(probe_success{job="technitium"})'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: lt, params: [1] } }]
+        # No probe at all is blackbox-exporter or Prometheus down, not
+        # Technitium: their Stack shows it in Komodo.
+        noDataState: OK
+        execErrState: Error
+        for: 3m
+        labels: { kind: platform, service: technitium, severity: critical }
+        annotations:
+          summary: Technitium, every machine's only nameserver, has not answered for three minutes.
+          description: No LXC resolves any name until it answers - image pulls, apt, the forge, Komodo and the applications fail. urbex status shows its LXC, urbex-technitium; urbex doctor says what to do.

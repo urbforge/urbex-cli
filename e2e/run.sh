@@ -1044,6 +1044,63 @@ step network "a shared network: who and gw on net's network, gw recreated withou
   urbex destroy prod >/tmp/destroy.log 2>&1 || { cat /tmp/destroy.log; fail "destroy of the shared network failed"; }
   echo "ok: who and gw share net'"'"'s network, gw is recreated without who noticing, and both are back after net restarts"'
 
+step technitium "Technitium down: doctor says so and what breaks, Grafana alerts, and both clear once it answers again" '
+  # urbex-cli#185: Technitium is every LXC s only nameserver.
+  on() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.202 "$1"; }
+  pass=$(cred grafanaAdminPassword)
+  # alert_state: the Grafana state of the rule (inactive, pending, firing).
+  alert_state() {
+    curl -s -u "admin:$pass" http://$NET.204:3000/api/prometheus/grafana/api/v1/rules | python3 -c "
+import json, sys
+for g in json.load(sys.stdin)[\"data\"][\"groups\"]:
+    for r in g[\"rules\"]:
+        if r[\"name\"] == \"Technitium is not answering\":
+            print(r[\"state\"])
+"
+  }
+  urbex doctor >/tmp/doctor.log 2>&1 || true
+  grep -qE "^  ok +internal names +git.urbex.urbex.test -> $NET.200" /tmp/doctor.log || fail "doctor should resolve the forge through Technitium: $(grep -A1 -E "internal names|technitium" /tmp/doctor.log)"
+  grep -qE "^  ok +external names" /tmp/doctor.log || fail "doctor should resolve an external name through Technitium: $(grep -A1 "external names" /tmp/doctor.log)"
+  for _ in $(seq 1 24); do
+    [ "$(prom_series "probe_success{job=\"technitium\"} == 1")" = 2 ] && break
+    sleep 5
+  done
+  [ "$(prom_series "probe_success{job=\"technitium\"} == 1")" = 2 ] || fail "Prometheus should have both probes of Technitium, succeeding"
+  [ "$(alert_state)" = inactive ] || fail "the Technitium alert should be provisioned and inactive, is \"$(alert_state)\""
+
+  on "cd /opt/urbex && docker compose stop technitium" >/dev/null 2>&1 || fail "stopping Technitium failed"
+  stopped=$(date +%s)
+  trap "on \"cd /opt/urbex && docker compose start technitium\" >/dev/null 2>&1" EXIT
+  urbex doctor >/tmp/doctor.log 2>&1 || true
+  sed -n "/^dns:/,/^\$/p" /tmp/doctor.log
+  grep -qE "^  fail +technitium +doesn.t answer at $NET.202:53.*only nameserver" /tmp/doctor.log || fail "doctor should say Technitium is down and every machine depends on it: $(grep -A1 -E "^dns:" /tmp/doctor.log; grep -A1 technitium /tmp/doctor.log)"
+  grep -q "docker compose up -d" /tmp/doctor.log || fail "doctor should say how to start it again"
+  _deadline=$(( $(date +%s) + 480 ))
+  until [ "$(alert_state)" = firing ]; do
+    [ "$(date +%s)" -ge "$_deadline" ] && fail "the Technitium alert should fire within 8 minutes, is \"$(alert_state)\" (probes: $(prom_series "probe_success{job=\"technitium\"} == 0") failing)"
+    [ -n "$(on "cd /opt/urbex && docker compose ps -q technitium")" ] && fail "something started Technitium again before the alert fired"
+    sleep 15
+  done
+  fired=$(date +%s)
+  echo "ok: doctor says Technitium is down; the alert fired $(( fired - stopped ))s after it stopped"
+
+  on "cd /opt/urbex && docker compose start technitium" >/dev/null 2>&1 || fail "starting Technitium failed"
+  trap - EXIT
+  # The whole report never passes here: the Proxmox API is a stub. The
+  # dns group does.
+  dns_ok() { urbex doctor >/tmp/doctor.log 2>&1; grep -qE "^  ok +internal names" /tmp/doctor.log && grep -qE "^  ok +external names" /tmp/doctor.log; }
+  for _ in $(seq 1 24); do
+    dns_ok && break
+    sleep 5
+  done
+  dns_ok || fail "doctor should resolve both names once Technitium answers again: $(grep -A1 -E "^  [a-z]+ +(technitium|internal names|external names)" /tmp/doctor.log)"
+  _deadline=$(( $(date +%s) + 300 ))
+  until [ "$(alert_state)" = inactive ]; do
+    [ "$(date +%s)" -ge "$_deadline" ] && fail "the Technitium alert should resolve within 5 minutes, is \"$(alert_state)\""
+    sleep 15
+  done
+  echo "ok: doctor resolves through Technitium, fails while it is down and passes again; Grafana s alert fired and resolved ($(( $(date +%s) - fired ))s after it fired)"'
+
 step backups "backups, the file layer: once its share is bound, restic copies the forge, Komodo and Keycloak; switched off, it goes without touching them" '
   gitea() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.200 "$1"; }
   # The share on the node and the target in it, kept only for this step.
