@@ -22,7 +22,23 @@ here.
 
 ## [0.3.2] - 2026-12-19
 
-<!-- The intro: a paragraph for users - what this release brings, and what to read first (Breaking, Upgrading). Then edit the draft below. -->
+A security release: Keycloak 26.8.3, with the fix for a login bypass
+through an external identity provider (CVE-2026-127227, critical) and
+seven other Keycloak vulnerabilities, some of them reachable without an
+identity provider - upgrade soon. It also brings `urbex doctor`'s
+Technitium check and Grafana's alert when Technitium stops answering.
+Moving from 0.3.1 takes one `urbex bootstrap`: read Upgrading.
+
+### Upgrading
+
+From 0.3.1 (urbforge/urbex `docs/upgrading.md`, *From 0.3.1 to 0.3.2*):
+upgrade the tools, then run `urbex bootstrap`. It recreates Keycloak on
+26.8.3, which migrates its realms at the first start (data, realms and
+users stay), and adds the Technitium alert to the observability Stack.
+At that first start Keycloak may log one `ERROR ... Split-brain
+detected for cluster 'ISPN'`, left by the 26.8.2 container: it can be
+ignored, and later starts don't log it. Projects and environments need
+nothing.
 
 ### Security
 
