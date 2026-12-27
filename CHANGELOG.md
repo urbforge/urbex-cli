@@ -20,6 +20,34 @@ here.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-19
+
+A security release: Keycloak 26.8.3, with the fix for a login bypass
+through an external identity provider (CVE-2026-127227, critical) and
+seven other Keycloak vulnerabilities, some of them reachable without an
+identity provider - upgrade soon. It also brings `urbex doctor`'s
+Technitium check and Grafana's alert when Technitium stops answering.
+Moving from 0.3.1 takes one `urbex bootstrap`: read Upgrading.
+
+### Upgrading
+
+From 0.3.1 (urbforge/urbex `docs/upgrading.md`, *From 0.3.1 to 0.3.2*):
+upgrade the tools, then run `urbex bootstrap`. It recreates Keycloak on
+26.8.3, which migrates its realms at the first start (data, realms and
+users stay), and adds the Technitium alert to the observability Stack.
+At that first start Keycloak may log one `ERROR ... Split-brain
+detected for cluster 'ISPN'`, left by the 26.8.2 container: it can be
+ignored, and later starts don't log it. Projects and environments need
+nothing.
+
+### Security
+
+- **Keycloak 26.8.3, with the fix for a brokered-login bypass (CVE-2026-127227) and others** (#218): Keycloak 26.8.3, with the fix for a login bypass through an external identity provider (CVE-2026-127227, critical) and seven other Keycloak vulnerabilities, some of them reachable without an identity provider; still on OpenJDK 21.0.13.1. Run `urbex bootstrap` to apply it to an existing platform.
+
+### Added
+
+- **Check that Technitium answers, and alert in Grafana when it doesn't** (#214): `urbex doctor` checks that Technitium, every LXC's only nameserver, answers an internal and an external name. Grafana alerts when it stops answering for three minutes (*Technitium is not answering*), and the alert still reaches its channels while Technitium is down.
+
 ## [0.3.1] - 2026-12-17
 
 Fixes: a `runtime: java` application's JVM sized on the application's
@@ -290,7 +318,8 @@ A preview: no backups of the platform yet, Proxmox only, a single
 operator. See the
 [known limitations](https://github.com/urbforge/urbex/blob/main/docs/known-limitations.md).
 
-[Unreleased]: https://github.com/urbforge/urbex-cli/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/urbforge/urbex-cli/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/urbforge/urbex-cli/releases/tag/v0.3.2
 [0.3.1]: https://github.com/urbforge/urbex-cli/releases/tag/v0.3.1
 [0.3.0]: https://github.com/urbforge/urbex-cli/releases/tag/v0.3.0
 [0.2.0]: https://github.com/urbforge/urbex-cli/releases/tag/v0.2.0
