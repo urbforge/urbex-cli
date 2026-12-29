@@ -118,19 +118,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function buildCommit(builds: any[]): Promise<Record<string, string>> {
   const result: Record<string, string> = {};
   const failures: string[] = [];
-  const alone: string[] = [];
+  const alone: any[] = [];
   await Promise.all(builds.map(async (build: any) => {
     try {
-      result[build.name] = await buildOne(build.name);
+      result[build.name] = await buildOne(build);
     } catch (err) {
-      if (err instanceof OutOfMemory && builds.length > 1) alone.push(build.name);
+      if (err instanceof OutOfMemory && builds.length > 1) alone.push(build);
       else failures.push(err instanceof Error ? err.message : String(err));
     }
   }));
-  for (const name of alone) {
-    console.log(`${name} ran out of memory next to the other builds: building it again, alone.`);
+  for (const build of alone) {
+    console.log(`${build.name} ran out of memory next to the other builds: building it again, alone.`);
     try {
-      result[name] = await buildOne(name);
+      result[build.name] = await buildOne(build);
     } catch (err) {
       failures.push(err instanceof Error ? err.message : String(err));
     }
@@ -141,7 +141,8 @@ async function buildCommit(builds: any[]): Promise<Record<string, string>> {
 
 class OutOfMemory extends Error {}
 
-async function buildOne(name: string): Promise<string> {
+async function buildOne(build: any): Promise<string> {
+  const name: string = build.name;
   const deadline = Date.now() + 30 * 60 * 1000;
   while (Date.now() < deadline) {
     const existing = await commitImage(name, await registryToken(name));
@@ -151,7 +152,7 @@ async function buildOne(name: string): Promise<string> {
       await sleep(5000);
       continue;
     }
-    await komodo.write("UpdateBuild", { id: name, config: { commit, extra_args: [`--cgroup-parent=${BUILD_CGROUP}`] } });
+    await komodo.write("UpdateBuild", { id: name, config: { commit, extra_args: buildArguments(build.config.extra_args ?? []) } });
     const update = await komodo.execute_and_poll("RunBuild", { build: name });
     if (update.success) return update.commit_hash || commit.slice(0, 7);
     const logs = update.logs ?? [];

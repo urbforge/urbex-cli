@@ -12,6 +12,19 @@
  */
 export const BUILD_CGROUP = "urbexbuild.slice";
 
+/**
+ * A Build's extra arguments for docker build: those set by hand in
+ * Komodo stay, but for the cgroup, which is urbex's.
+ */
+export function buildArguments(current: string[]): string[] {
+  const kept: string[] = [];
+  for (let i = 0; i < current.length; i++) {
+    if (current[i].trim() === "--cgroup-parent") i++; // and its value
+    else if (!/^\s*--cgroup-parent[=\s]/.test(current[i])) kept.push(current[i]);
+  }
+  return [...kept, `--cgroup-parent=${BUILD_CGROUP}`];
+}
+
 /** One stage of a Komodo Update. */
 export interface StageLog {
   stage?: string;

@@ -1,5 +1,5 @@
 // deno test platform/komodo - how the release Action reports a build (release_logic.ts).
-import { buildFailure, outOfMemory, refusedAsBusy, type StageLog } from "./release_logic.ts";
+import { BUILD_CGROUP, buildArguments, buildFailure, outOfMemory, refusedAsBusy, type StageLog } from "./release_logic.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -11,6 +11,15 @@ const failed = (stderr: string, stdout = ""): StageLog => ({ stage: "Docker Buil
 const oom = failed(
   'ERROR: failed to build: failed to solve: ResourceExhausted: process "/bin/sh -c mvn package" did not complete successfully: cannot allocate memory',
 );
+
+Deno.test("the build arguments keep what was set by hand, and set the cgroup once", () => {
+  const ours = `--cgroup-parent=${BUILD_CGROUP}`;
+  const eq = (got: string[], want: string[]) => assert(JSON.stringify(got) === JSON.stringify(want), `got ${got}, want ${want}`);
+  eq(buildArguments([]), [ours]);
+  eq(buildArguments(["--add-host=a:1.2.3.4", "--no-cache"]), ["--add-host=a:1.2.3.4", "--no-cache", ours]);
+  eq(buildArguments(buildArguments(["--no-cache"])), ["--no-cache", ours]);
+  eq(buildArguments(["--cgroup-parent", "other", "--cgroup-parent other", "--no-cache"]), ["--no-cache", ours]);
+});
 
 Deno.test("a refused run is busy, a failed build that mentions busybox isn't", () => {
   assert(refusedAsBusy([failed("Build busy")]), "Build busy");

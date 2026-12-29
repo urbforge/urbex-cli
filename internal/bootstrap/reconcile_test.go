@@ -34,7 +34,7 @@ func TestReleaseScript_BuildsRunInTheLimitedSlice(t *testing.T) {
 		t.Fatal(err)
 	}
 	const slice = "urbexbuild.slice"
-	if !strings.Contains(script, `const BUILD_CGROUP = "`+slice+`"`) || !strings.Contains(script, "--cgroup-parent=${BUILD_CGROUP}") {
+	if !strings.Contains(script, `const BUILD_CGROUP = "`+slice+`"`) || !strings.Contains(script, "extra_args: buildArguments(") {
 		t.Errorf("the release Action doesn't build in %s", slice)
 	}
 	if regexp.MustCompile(`(?m)^export `).MatchString(script) {
