@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -671,5 +672,115 @@ func TestDeployStack_GivesUpOnAServerThatStaysUnreachable(t *testing.T) {
 	_, err := c.DeployStack(context.Background(), "shop-db-prod")
 	if err == nil || !strings.Contains(err.Error(), "still unreachable") || !strings.Contains(err.Error(), "Periphery") {
 		t.Errorf("expected the deploy to give up naming the server and Periphery, got %v", err)
+	}
+}
+
+// slowKomodo is a Komodo that answers the first slow CreateStacks after
+// the client's timeout. The Stack is there once createdBy CreateStacks
+// were asked (0: never); one asked for after that is refused, as names are
+// unique.
+type slowKomodo struct {
+	slow, createdBy int32
+	// hidden: ListStacks shows the Stack only after a second CreateStack.
+	hidden  bool
+	creates atomic.Int32
+	updates atomic.Int32
+}
+
+func (f *slowKomodo) start(t *testing.T) *Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/read/ListStacks":
+			n := f.creates.Load()
+			if f.createdBy > 0 && n >= f.createdBy && (!f.hidden || n > f.createdBy) {
+				w.Write([]byte(`[{"name":"shop-api-prod"}]`))
+				return
+			}
+			w.Write([]byte(`[]`))
+		case "/write/CreateStack":
+			n := f.creates.Add(1)
+			if n <= f.slow {
+				time.Sleep(300 * time.Millisecond)
+			}
+			if f.createdBy > 0 && n > f.createdBy {
+				w.WriteHeader(http.StatusConflict)
+				w.Write([]byte(`{"error":"Resource with name 'shop-api-prod' already exists"}`))
+				return
+			}
+			w.Write([]byte(`{}`))
+		case "/write/UpdateStack":
+			f.updates.Add(1)
+			w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(server.Close)
+	c := New(server.URL, "k", "s")
+	c.http.Timeout = 100 * time.Millisecond
+	c.pollInterval = 5 * time.Millisecond
+	c.createWait = 30 * time.Millisecond
+	return c
+}
+
+func TestEnsureStack_ACreateThatTimedOutButSucceededGoesOn(t *testing.T) {
+	// The nightly of 2026-12-28 (urbforge/urbex-cli#220).
+	f := &slowKomodo{slow: 1, createdBy: 1}
+	if err := f.start(t).EnsureStack(context.Background(), "shop-api-prod", StackConfig{}); err != nil {
+		t.Fatalf("EnsureStack = %v, want it to find the Stack", err)
+	}
+	if f.creates.Load() != 1 || f.updates.Load() != 0 {
+		t.Errorf("%d creates, %d updates, want 1 and 0", f.creates.Load(), f.updates.Load())
+	}
+}
+
+func TestEnsureStack_ACreateThatTimedOutIsTriedAgain(t *testing.T) {
+	f := &slowKomodo{slow: 1, createdBy: 2}
+	if err := f.start(t).EnsureStack(context.Background(), "shop-api-prod", StackConfig{}); err != nil {
+		t.Fatalf("EnsureStack = %v, want the second try to create it", err)
+	}
+	if f.creates.Load() != 2 {
+		t.Errorf("%d creates, want 2", f.creates.Load())
+	}
+}
+
+func TestEnsureStack_ARefusedRetryOfACreatedStackGoesOn(t *testing.T) {
+	// The first create lands only after urbex stopped looking for it.
+	f := &slowKomodo{slow: 1, createdBy: 1, hidden: true}
+	if err := f.start(t).EnsureStack(context.Background(), "shop-api-prod", StackConfig{}); err != nil {
+		t.Fatalf("EnsureStack = %v, want the 409 taken as created", err)
+	}
+	if f.creates.Load() != 2 {
+		t.Errorf("%d creates, want 2", f.creates.Load())
+	}
+}
+
+func TestEnsureStack_ACreateThatAlwaysTimesOutFailsClearly(t *testing.T) {
+	f := &slowKomodo{slow: 100}
+	err := f.start(t).EnsureStack(context.Background(), "shop-api-prod", StackConfig{})
+	if err == nil || !strings.Contains(err.Error(), "stack shop-api-prod: Komodo didn't answer 3 times") || !strings.Contains(err.Error(), "Client.Timeout") {
+		t.Fatalf("EnsureStack = %v, want a clear error with the timeout", err)
+	}
+	if f.creates.Load() != createAttempts {
+		t.Errorf("%d creates, want %d", f.creates.Load(), createAttempts)
+	}
+}
+
+func TestEnsureStack_ARefusedCreateFailsAtOnce(t *testing.T) {
+	creates := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/read/ListStacks" {
+			w.Write([]byte(`[]`))
+			return
+		}
+		creates++
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte(`{"error":"no server"}`))
+	}))
+	defer server.Close()
+	err := New(server.URL, "k", "s").EnsureStack(context.Background(), "shop-api-prod", StackConfig{})
+	if err == nil || !strings.Contains(err.Error(), "no server") || creates != 1 {
+		t.Fatalf("EnsureStack = %v after %d creates, want Komodo's error at once", err, creates)
 	}
 }

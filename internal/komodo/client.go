@@ -16,9 +16,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -32,6 +34,9 @@ type Client struct {
 	http      *http.Client
 	// pollInterval is the pause between polls while waiting on Komodo.
 	pollInterval time.Duration
+	// createWait is how long createResource looks for a resource whose
+	// creation got no answer, before it tries again.
+	createWait time.Duration
 }
 
 // New creates a Client authenticated with an API key/secret pair. Both
@@ -43,6 +48,7 @@ func New(baseURL, apiKey, apiSecret string) *Client {
 		apiSecret:    apiSecret,
 		http:         &http.Client{Timeout: 60 * time.Second},
 		pollInterval: 2 * time.Second,
+		createWait:   time.Minute,
 	}
 }
 
@@ -410,10 +416,79 @@ func (c *Client) ensureResource(ctx context.Context, kind, name string, cfg any)
 		}
 		return nil
 	}
-	if err := c.call(ctx, "write", "Create"+kind, map[string]any{"name": name, "config": cfg}, nil); err != nil {
-		return fmt.Errorf("creating komodo %s %s: %w", strings.ToLower(kind), name, err)
+	return c.createResource(ctx, kind, name, cfg)
+}
+
+// createAttempts bounds how many times createResource asks Komodo for a
+// resource when it gets no answer.
+const createAttempts = 3
+
+// createResource creates a resource that doesn't exist yet. Komodo saves
+// it first and then does the slow part (for a Stack, reading its repo and
+// its server), so when no answer comes - the client's timeout, a dropped
+// connection - the resource may well be there: createResource looks for it
+// for createWait, then tries again, up to createAttempts times
+// (urbforge/urbex-cli#220). Trying again can't make a second one: names
+// are unique in Komodo. An error Komodo answers with fails at once.
+func (c *Client) createResource(ctx context.Context, kind, name string, cfg any) error {
+	what := strings.ToLower(kind) + " " + name
+	var last error
+	for attempt := 1; attempt <= createAttempts; attempt++ {
+		err := c.call(ctx, "write", "Create"+kind, map[string]any{"name": name, "config": cfg}, nil)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("creating komodo %s: %w", what, err)
+		}
+		if !unanswered(err) {
+			// After an unanswered attempt, a refusal may only mean that
+			// attempt has created it since.
+			if attempt > 1 {
+				if exists, _ := c.resourceExists(ctx, kind, name); exists {
+					return nil
+				}
+			}
+			return fmt.Errorf("creating komodo %s: %w", what, err)
+		}
+		last = err
+		exists, err := c.waitResource(ctx, kind, name)
+		if err != nil {
+			return fmt.Errorf("creating komodo %s: %w", what, err)
+		}
+		if exists {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("creating komodo %s: Komodo didn't answer %d times, and the %s isn't there: the node may be overloaded; check its load and Komodo's logs, then run the command again: %w",
+		what, createAttempts, strings.ToLower(kind), last)
+}
+
+// waitResource looks for the named resource every pollInterval, for
+// createWait. A failed look counts as not there yet: Komodo is slow. The
+// error is only ctx's.
+func (c *Client) waitResource(ctx context.Context, kind, name string) (bool, error) {
+	deadline := time.Now().Add(c.createWait)
+	for {
+		if exists, _ := c.resourceExists(ctx, kind, name); exists {
+			return true, nil
+		}
+		if time.Now().After(deadline) {
+			return false, ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(c.pollInterval):
+		}
+	}
+}
+
+// unanswered reports whether err is a request that got no answer from
+// Komodo, so whether it was carried out isn't known.
+func unanswered(err error) bool {
+	var ue *url.Error
+	return errors.As(err, &ue)
 }
 
 func (c *Client) resourceExists(ctx context.Context, kind, name string) (bool, error) {
