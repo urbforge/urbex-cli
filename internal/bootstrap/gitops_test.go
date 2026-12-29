@@ -23,8 +23,8 @@ func TestRun_NewPlatform_GitOpsProcedureCreatedOffThenTurnedOn(t *testing.T) {
 	if !reflect.DeepEqual(fp.ensuredTriggers, []bool{false}) || !reflect.DeepEqual(fp.triggers, []bool{true}) || fp.procRuns != 1 {
 		t.Errorf("ensured %v, then triggers %v and %d runs - want created off, turned on once, one run", fp.ensuredTriggers, fp.triggers, fp.procRuns)
 	}
-	if p := fp.procedures[GitOpsProcedure]; !p.WebhookEnabled || !p.ScheduleEnabled {
-		t.Errorf("the Procedure is left off: %+v", p)
+	if a := fp.actions[DeployAction]; !a.WebhookEnabled || !a.ScheduleEnabled {
+		t.Errorf("the deploy Action is left off: %+v", a)
 	}
 }
 

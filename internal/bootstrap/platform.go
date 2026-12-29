@@ -9,6 +9,7 @@ import (
 
 	"github.com/urbforge/urbex-cli/internal/credentials"
 	"github.com/urbforge/urbex-cli/internal/forge"
+	"github.com/urbforge/urbex-cli/internal/gitopspause"
 	"github.com/urbforge/urbex-cli/internal/gitsync"
 	"github.com/urbforge/urbex-cli/internal/komodo"
 	"github.com/urbforge/urbex-cli/internal/platform"
@@ -34,6 +35,13 @@ const (
 	// docs/decisions/0020-trunk-releases-gitops-environments.md.
 	ReleaseAction   = "urbex-release"
 	GitOpsProcedure = "urbex-gitops"
+	// DeployAction is the Komodo Action that runs GitOpsProcedure, one
+	// run at a time: on the GitOps repo's webhook, on DeploySchedule and
+	// when urbex asks (platform/komodo/deploy.ts, urbforge/urbex-cli#213).
+	// DeployLatestVariable is where its runs say which is the last.
+	DeployAction         = "urbex-deploy"
+	DeployLatestVariable = "URBEX_DEPLOY_LATEST"
+	DeploySchedule       = "0 */15 * * * *"
 	// ReconcileAction is the Komodo Action that, every minute, deploys
 	// again the applications that use others and are down, once what
 	// they use is ready: after a wait that gave up, a reboot, a provider
@@ -56,6 +64,12 @@ func GraphVariable(project, env string) string {
 // exports that only its tests need, then what drives it from Komodo.
 func ReconcileScript() (string, error) {
 	return komodoScript("komodo/reconcile_logic.ts", "komodo/reconcile.ts")
+}
+
+// DeployScript is the deploy Action's code: how its runs take turns, then
+// what drives them from Komodo.
+func DeployScript() (string, error) {
+	return komodoScript("komodo/deploy_logic.ts", "komodo/deploy.ts")
 }
 
 // ReleaseScript is the release Action's code: how it reports a build,
@@ -148,10 +162,10 @@ func (e Endpoints) ActionWebhook(action string) string {
 	return e.KomodoURL + "/listener/github/action/" + action + "/__ANY__"
 }
 
-// ProcedureWebhook is the URL Gitea calls to run a Komodo Procedure on a
-// push to branch.
-func (e Endpoints) ProcedureWebhook(procedure, branch string) string {
-	return e.KomodoURL + "/listener/github/procedure/" + procedure + "/" + branch
+// BranchWebhook is the URL Gitea calls to run a Komodo "action" or
+// "procedure" on a push to branch.
+func (e Endpoints) BranchWebhook(kind, name, branch string) string {
+	return e.KomodoURL + "/listener/github/" + kind + "/" + name + "/" + branch
 }
 
 // RepoURL is the http clone URL of org/repo on Gitea.
@@ -180,9 +194,7 @@ type KomodoAPI interface {
 	EnsureAction(ctx context.Context, name string, cfg komodo.ActionConfig) error
 	EnsureVariable(ctx context.Context, name, value string, secret bool) error
 	EnsureProcedure(ctx context.Context, name string, cfg komodo.ProcedureConfig) error
-	SetProcedureTriggers(ctx context.Context, name string, enabled bool) error
-	ProcedureState(ctx context.Context, name string) (exists, running bool, err error)
-	RunProcedure(ctx context.Context, name string) error
+	gitopspause.Komodo
 	DeleteVariable(ctx context.Context, name string) error
 	DeleteResource(ctx context.Context, kind, name string) error
 	WaitServers(ctx context.Context, names []string, timeout time.Duration) ([]string, error)
@@ -406,20 +418,37 @@ func (o *Orchestrator) setupPlatform(ctx context.Context, clients Clients, gitop
 	}); err != nil {
 		return err
 	}
-	// On every push to the GitOps repo (its webhook), and every 15
-	// minutes regardless: the periodic run converges anything a webhook
-	// missed.
-	// Off while bootstrap holds it, turned on when it ends (gitops.go).
+	// The Procedure runs only through the deploy Action, never on its own:
+	// a second run while one is going fails (urbforge/urbex-cli#213). An
+	// older urbex ran it on its webhook and schedule.
 	gitops := komodo.ProcedureConfig{
-		WebhookEnabled:  !o.gitopsHeld,
-		ScheduleFormat:  "Cron",
-		Schedule:        "0 */15 * * * *",
-		ScheduleEnabled: !o.gitopsHeld,
+		ScheduleFormat: "Cron",
+		Schedule:       DeploySchedule,
 		Stages: []komodo.Stage{
 			komodo.NewStage("Deploy changed stacks", "BatchDeployStackIfChanged", "pattern", []string{GitOpsStacksPattern}),
 		},
 	}
 	if err := k.EnsureProcedure(ctx, GitOpsProcedure, gitops); err != nil {
+		return err
+	}
+	if err := k.EnsureVariable(ctx, DeployLatestVariable, "", false); err != nil {
+		return err
+	}
+	deploy, err := DeployScript()
+	if err != nil {
+		return err
+	}
+	// On every push to the GitOps repo (its webhook), and every 15
+	// minutes regardless: the periodic run converges anything a webhook
+	// missed.
+	// Off while bootstrap holds it, turned on when it ends (gitops.go).
+	if err := k.EnsureAction(ctx, DeployAction, komodo.ActionConfig{
+		FileContents:    deploy,
+		WebhookEnabled:  !o.gitopsHeld,
+		ScheduleFormat:  "Cron",
+		Schedule:        DeploySchedule,
+		ScheduleEnabled: !o.gitopsHeld,
+	}); err != nil {
 		return err
 	}
 	o.gitopsEnsured = true
@@ -443,16 +472,16 @@ func (o *Orchestrator) setupPlatform(ctx context.Context, clients Clients, gitop
 	fmt.Fprintf(o.Out, "GitOps repo pushed to %s.\n", ep.RepoURL(o.Config.Git.Org, GitOpsRepoName))
 
 	// From now on a push to the GitOps repo is what deploys.
-	// Komodo is reached by name (ADR-0027): the webhook an older urbex
-	// set up to its address goes, or every push would deploy twice.
-	if lan := ep.ProcedureWebhook(GitOpsProcedure, TrunkBranch); lan != internal.ProcedureWebhook(GitOpsProcedure, TrunkBranch) {
-		if err := g.DeleteWebhook(ctx, o.Config.Git.Org, GitOpsRepoName, lan); err != nil {
-			return err
-		}
-	}
-	hook := internal.ProcedureWebhook(GitOpsProcedure, TrunkBranch)
+	hook := internal.BranchWebhook("action", DeployAction, TrunkBranch)
 	if err := g.EnsureWebhook(ctx, o.Config.Git.Org, GitOpsRepoName, hook, creds.KomodoWebhookSecret, TrunkBranch); err != nil {
 		return err
+	}
+	// The webhooks an older urbex set up go: to the Procedure, by Komodo's
+	// name (ADR-0027) or, before that, by its address.
+	for _, e := range []Endpoints{internal, ep} {
+		if err := g.DeleteWebhook(ctx, o.Config.Git.Org, GitOpsRepoName, e.BranchWebhook("procedure", GitOpsProcedure, TrunkBranch)); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -527,7 +556,7 @@ func (o *Orchestrator) connectPlatformServers(ctx context.Context, clients Clien
 	if err := k.TagResource(ctx, "Builder", KomodoServerName, PlatformTag); err != nil {
 		return err
 	}
-	for _, action := range []string{ReleaseAction, ReconcileAction} {
+	for _, action := range []string{ReleaseAction, ReconcileAction, DeployAction} {
 		if err := k.TagResource(ctx, "Action", action, PlatformTag); err != nil {
 			return err
 		}

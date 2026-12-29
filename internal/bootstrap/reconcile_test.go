@@ -62,7 +62,7 @@ func TestGraphVariable(t *testing.T) {
 // fails the run on a "[[" it can't match: every "[[" in the scripts closes
 // on its own line, as their variables and literals ([[a, b]]) do.
 func TestActionScripts_InterpolateCleanly(t *testing.T) {
-	for name, build := range map[string]func() (string, error){"reconcile": ReconcileScript, "backup": BackupScript, "release": ReleaseScript} {
+	for name, build := range map[string]func() (string, error){"reconcile": ReconcileScript, "backup": BackupScript, "deploy": DeployScript, "release": ReleaseScript} {
 		script, err := build()
 		if err != nil {
 			t.Fatal(err)

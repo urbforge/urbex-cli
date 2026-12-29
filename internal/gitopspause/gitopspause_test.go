@@ -15,15 +15,12 @@ import (
 type fakeProcedure struct {
 	triggers []bool
 	onErr    error
-	// running: the runs ProcedureState reports in progress, one per call.
+	// running: the runs Running reports in progress, one per call.
 	running []bool
 	states  int
 }
 
-func (f *fakeProcedure) SetProcedureTriggers(ctx context.Context, name string, enabled bool) error {
-	if name != "urbex-gitops" {
-		return errors.New("unexpected procedure " + name)
-	}
+func (f *fakeProcedure) SetTriggers(ctx context.Context, enabled bool) error {
 	if enabled && f.onErr != nil {
 		return f.onErr
 	}
@@ -31,14 +28,14 @@ func (f *fakeProcedure) SetProcedureTriggers(ctx context.Context, name string, e
 	return nil
 }
 
-func (f *fakeProcedure) ProcedureState(ctx context.Context, name string) (bool, bool, error) {
+func (f *fakeProcedure) Running(ctx context.Context) (bool, error) {
 	f.states++
 	if len(f.running) == 0 {
-		return true, false, nil
+		return false, nil
 	}
 	r := f.running[0]
 	f.running = f.running[1:]
-	return true, r, nil
+	return r, nil
 }
 
 func opts(out *bytes.Buffer, runs *int) Options {

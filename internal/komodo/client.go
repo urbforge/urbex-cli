@@ -755,9 +755,19 @@ func (c *Client) ExplainFailure(ctx context.Context, u *Update) string {
 // answers the forge's calls, but doesn't run the Procedure; RunProcedure
 // still does.
 func (c *Client) SetProcedureTriggers(ctx context.Context, name string, enabled bool) error {
+	return c.setTriggers(ctx, "Procedure", name, enabled)
+}
+
+// SetActionTriggers is SetProcedureTriggers for an Action. Komodo refuses
+// to change one that is running: it waits for its runs to end.
+func (c *Client) SetActionTriggers(ctx context.Context, name string, enabled bool) error {
+	return c.whenNotBusy(ctx, func() error { return c.setTriggers(ctx, "Action", name, enabled) })
+}
+
+func (c *Client) setTriggers(ctx context.Context, kind, name string, enabled bool) error {
 	cfg := map[string]bool{"webhook_enabled": enabled, "schedule_enabled": enabled}
-	if err := c.call(ctx, "write", "UpdateProcedure", map[string]any{"id": name, "config": cfg}, nil); err != nil {
-		return fmt.Errorf("updating komodo procedure %s: %w", name, err)
+	if err := c.call(ctx, "write", "Update"+kind, map[string]any{"id": name, "config": cfg}, nil); err != nil {
+		return fmt.Errorf("updating komodo %s %s: %w", strings.ToLower(kind), name, err)
 	}
 	return nil
 }
@@ -765,14 +775,23 @@ func (c *Client) SetProcedureTriggers(ctx context.Context, name string, enabled 
 // ProcedureTriggers reports whether the named Procedure runs on its
 // webhook and on its schedule.
 func (c *Client) ProcedureTriggers(ctx context.Context, name string) (webhook, schedule bool, err error) {
+	return c.triggers(ctx, "Procedure", name)
+}
+
+// ActionTriggers is ProcedureTriggers for an Action.
+func (c *Client) ActionTriggers(ctx context.Context, name string) (webhook, schedule bool, err error) {
+	return c.triggers(ctx, "Action", name)
+}
+
+func (c *Client) triggers(ctx context.Context, kind, name string) (webhook, schedule bool, err error) {
 	var p struct {
 		Config struct {
 			WebhookEnabled  bool `json:"webhook_enabled"`
 			ScheduleEnabled bool `json:"schedule_enabled"`
 		} `json:"config"`
 	}
-	if err := c.call(ctx, "read", "GetProcedure", map[string]string{"procedure": name}, &p); err != nil {
-		return false, false, fmt.Errorf("reading komodo procedure %s: %w", name, err)
+	if err := c.call(ctx, "read", "Get"+kind, map[string]string{strings.ToLower(kind): name}, &p); err != nil {
+		return false, false, fmt.Errorf("reading komodo %s %s: %w", strings.ToLower(kind), name, err)
 	}
 	return p.Config.WebhookEnabled, p.Config.ScheduleEnabled, nil
 }
@@ -780,17 +799,35 @@ func (c *Client) ProcedureTriggers(ctx context.Context, name string) (webhook, s
 // ProcedureState reports whether the named Procedure exists and whether
 // a run of it is in progress.
 func (c *Client) ProcedureState(ctx context.Context, name string) (exists, running bool, err error) {
-	if exists, err = c.resourceExists(ctx, "Procedure", name); err != nil || !exists {
+	return c.runState(ctx, "Procedure", name)
+}
+
+// ActionState is ProcedureState for an Action, which can have several
+// runs in progress.
+func (c *Client) ActionState(ctx context.Context, name string) (exists, running bool, err error) {
+	return c.runState(ctx, "Action", name)
+}
+
+func (c *Client) runState(ctx context.Context, kind, name string) (exists, running bool, err error) {
+	if exists, err = c.resourceExists(ctx, kind, name); err != nil || !exists {
 		return exists, false, err
 	}
 	var st struct {
 		Running json.RawMessage `json:"running"`
 	}
-	if err := c.call(ctx, "read", "GetProcedureActionState", map[string]string{"procedure": name}, &st); err != nil {
-		return true, false, fmt.Errorf("reading komodo procedure %s: %w", name, err)
+	if err := c.call(ctx, "read", "Get"+kind+"ActionState", map[string]string{strings.ToLower(kind): name}, &st); err != nil {
+		return true, false, fmt.Errorf("reading komodo %s %s: %w", strings.ToLower(kind), name, err)
 	}
 	v := strings.TrimSpace(string(st.Running))
 	return true, v != "" && v != "false" && v != "0" && v != "null", nil
+}
+
+// StartAction starts the named Action without waiting for it.
+func (c *Client) StartAction(ctx context.Context, name string) error {
+	if err := c.call(ctx, "execute", "RunAction", map[string]any{"action": name, "args": map[string]any{}}, nil); err != nil {
+		return fmt.Errorf("running komodo action %s: %w", name, err)
+	}
+	return nil
 }
 
 // RunProcedure starts the named procedure without waiting for it.

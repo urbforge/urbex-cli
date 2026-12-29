@@ -139,22 +139,39 @@ func (f *fakeKomodo) DeployStack(ctx context.Context, name string) (*komodo.Upda
 func (f *fakeKomodo) ExplainFailure(ctx context.Context, u *komodo.Update) string {
 	return "stage \"Compose Up\" failed:\nmanifest unknown"
 }
-func (f *fakeKomodo) RunProcedure(ctx context.Context, name string) error {
+func (f *fakeKomodo) StartAction(ctx context.Context, name string) error {
+	if name != bootstrap.DeployAction {
+		return errors.New("unexpected action " + name)
+	}
 	f.reconciles++
 	if f.onReconcile != nil {
 		f.onReconcile()
 	}
 	return nil
 }
-func (f *fakeKomodo) SetProcedureTriggers(ctx context.Context, name string, enabled bool) error {
-	if name != bootstrap.GitOpsProcedure {
-		return errors.New("unexpected procedure " + name)
+func (f *fakeKomodo) SetActionTriggers(ctx context.Context, name string, enabled bool) error {
+	if name != bootstrap.DeployAction {
+		return errors.New("unexpected action " + name)
 	}
 	if enabled && f.webhookErr != nil {
 		return f.webhookErr
 	}
 	f.webhooks = append(f.webhooks, enabled)
 	return nil
+}
+func (f *fakeKomodo) ActionState(ctx context.Context, name string) (bool, bool, error) {
+	return true, false, nil
+}
+
+// The GitOps Procedure is only the deploy Action's to run.
+func (f *fakeKomodo) RunProcedure(ctx context.Context, name string) error {
+	return errors.New("unexpected run of procedure " + name)
+}
+func (f *fakeKomodo) SetProcedureTriggers(ctx context.Context, name string, enabled bool) error {
+	return errors.New("unexpected change of procedure " + name)
+}
+func (f *fakeKomodo) ProcedureState(ctx context.Context, name string) (bool, bool, error) {
+	return true, false, nil
 }
 func (f *fakeKomodo) RunAction(ctx context.Context, name string, args map[string]any) (*komodo.Update, error) {
 	if name != "urbex-release" {

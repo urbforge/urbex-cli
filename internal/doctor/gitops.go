@@ -7,10 +7,25 @@ import (
 	"github.com/urbforge/urbex-cli/internal/bootstrap"
 )
 
-// ProcedureReader reads whether a Komodo Procedure runs on its webhook
-// and its schedule (komodo.Client).
-type ProcedureReader interface {
+// GitOpsReader reads whether the deploys of the GitOps repo run on their
+// webhook and schedule (komodo.Client).
+type GitOpsReader interface {
+	ActionState(ctx context.Context, name string) (exists, running bool, err error)
+	ActionTriggers(ctx context.Context, name string) (webhook, schedule bool, err error)
 	ProcedureTriggers(ctx context.Context, name string) (webhook, schedule bool, err error)
+}
+
+// gitopsTriggers reads them from the deploy Action, or from the GitOps
+// Procedure on a platform that has no such Action yet.
+func gitopsTriggers(ctx context.Context, p GitOpsReader) (webhook, schedule bool, err error) {
+	exists, _, err := p.ActionState(ctx, bootstrap.DeployAction)
+	if err != nil {
+		return false, false, err
+	}
+	if exists {
+		return p.ActionTriggers(ctx, bootstrap.DeployAction)
+	}
+	return p.ProcedureTriggers(ctx, bootstrap.GitOpsProcedure)
 }
 
 // GitOpsChecks checks that the GitOps Procedure isn't left paused. urbex
@@ -19,14 +34,14 @@ type ProcedureReader interface {
 // outright - kill -9, the machine going down - leaves it paused, and then
 // pushes to the GitOps repo aren't deployed. p is nil without Komodo's
 // keys.
-func GitOpsChecks(ctx context.Context, p ProcedureReader, r *Report) {
+func GitOpsChecks(ctx context.Context, p GitOpsReader, r *Report) {
 	if p == nil {
 		return
 	}
 	add := func(status, detail, fix string) {
 		r.add(Check{Group: "gitops", Name: bootstrap.GitOpsProcedure + " procedure", Status: status, Detail: detail, Fix: fix})
 	}
-	webhook, schedule, err := p.ProcedureTriggers(ctx, bootstrap.GitOpsProcedure)
+	webhook, schedule, err := gitopsTriggers(ctx, p)
 	if err != nil {
 		add(Warn, "it can't be read from Komodo: "+firstLine(err.Error()), "check that Komodo answers ('urbex status')")
 		return
