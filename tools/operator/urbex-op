@@ -37,9 +37,13 @@ else
 fi
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 ENGINE=$(command -v podman || command -v docker || { echo "urbex-op: podman or docker is needed" >&2; exit 1; })
-# Files the container writes stay owned by you: podman maps your user in.
-# macOS bash 3.2 calls an empty "${a[@]}" unbound under set -u: expand arrays as ${a[@]+"${a[@]}"}.
-USERNS=(); [[ "$ENGINE" == *podman ]] && USERNS=(--userns keep-id)
+# Files the container writes stay owned by you: rootless podman's root is
+# your user outside, docker's isn't. Not '--userns keep-id', which gives the
+# whole image to another user: where the kernel can't map it, podman copies
+# every file of it at the first run - an hour on a slow disk, with no
+# output (urbforge/urbex-cli#172).
+CUID=$(id -u); CGID=$(id -g); CNAME=urbex
+if [[ "$ENGINE" == *podman ]]; then CUID=0; CGID=0; CNAME=root; fi
 
 # The image, pulled the first time when it is a published one: one that
 # names its registry (ghcr.io/urbforge/urbex-op:0.1.0). One built here is
@@ -80,7 +84,7 @@ case "${1:-}" in
     need_image
     # Written with the image's Python (Ansible's, which has PyYAML), so the file stays valid YAML and
     # keeps every other credential; mode 0600.
-    printf '%s' "$VALUE" | "$ENGINE" run --rm -i ${USERNS[@]+"${USERNS[@]}"} --user "$(id -u):$(id -g)" \
+    printf '%s' "$VALUE" | "$ENGINE" run --rm -i --user "$CUID:$CGID" \
       -v "$WS/home/.urbex:/c:z" "$IMAGE" urbex-python -c '
 import os, sys, yaml
 path = "/c/credentials.yaml"
@@ -119,26 +123,23 @@ esac
 CMD=$1
 [ "$CMD" = shell ] && CMD="exec bash"
 need_image
+# macOS bash 3.2 calls an empty "${a[@]}" unbound under set -u: expand arrays as ${a[@]+"${a[@]}"}.
 TTY=(); [ -t 0 ] && [ -t 1 ] && TTY=(-it)
 
-# OpenSSH (Ansible's transport) refuses to run for a uid with no passwd entry. Podman's keep-id adds
-# one; with docker, mount the image's /etc/passwd plus a line for your uid (502 on a Mac, say).
-# Regenerated when the image changes.
-PASSWD=()
-if [[ "$ENGINE" != *podman ]]; then
-  P="$WS/home/.urbex-op"; ID=$("$ENGINE" image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)
-  if [ ! -s "$P/passwd" ] || [ "$(cat "$P/image" 2>/dev/null)" != "$ID:$(id -u)" ]; then
-    mkdir -p "$P"
-    { "$ENGINE" run --rm "$IMAGE" cat /etc/passwd | grep -v "^[^:]*:[^:]*:$(id -u):"
-      echo "urbex:x:$(id -u):$(id -g):urbex:/work/home:/bin/bash"; } > "$P/passwd.new"
-    mv "$P/passwd.new" "$P/passwd"; echo "$ID:$(id -u)" > "$P/image"
-  fi
-  PASSWD=(-v "$P/passwd:/etc/passwd:ro")
+# OpenSSH (Ansible's transport) refuses to run for a uid with no passwd entry, and looks for ~/.ssh in
+# that entry's home, not in $HOME: mount the image's /etc/passwd with a line for the container's user
+# whose home is the workspace's. Regenerated when the image or the user changes.
+P="$WS/home/.urbex-op"; ID="$("$ENGINE" image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true):$CUID"
+if [ ! -s "$P/passwd" ] || [ "$(cat "$P/image" 2>/dev/null)" != "$ID" ]; then
+  mkdir -p "$P"
+  { "$ENGINE" run --rm "$IMAGE" cat /etc/passwd | grep -v "^[^:]*:[^:]*:$CUID:"
+    echo "$CNAME:x:$CUID:$CGID:urbex:/work/home:/bin/bash"; } > "$P/passwd.new"
+  mv "$P/passwd.new" "$P/passwd"; echo "$ID" > "$P/image"
 fi
 
 # SSH can't create its control sockets on a folder shared from macOS (virtiofs, colima or podman machine):
 # ANSIBLE_SSH_CONTROL_PATH_DIR keeps them in the container, as e2e/inside.sh does.
-exec "$ENGINE" run --rm ${TTY[@]+"${TTY[@]}"} --network host ${USERNS[@]+"${USERNS[@]}"} ${PASSWD[@]+"${PASSWD[@]}"} --user "$(id -u):$(id -g)" \
+exec "$ENGINE" run --rm ${TTY[@]+"${TTY[@]}"} --network host --user "$CUID:$CGID" -v "$P/passwd:/etc/passwd:ro,z" \
   -e HOME=/work/home -e URBEX_GITOPS_REPO=/work/gitops -e URBEX_HOST_WORKSPACE="$WS" \
   -e ANSIBLE_SSH_CONTROL_PATH_DIR=/tmp/ansible-cp \
   -e URBEX_PROXMOX_TOKEN -e URBEX_CLOUDFLARE_TOKEN -e URBEX_AGE_KEY \

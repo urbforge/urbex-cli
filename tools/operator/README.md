@@ -113,7 +113,9 @@ Each run starts a fresh container that:
 - uses the host's network, so it reaches the Proxmox API and the LXCs on
   your LAN.
 
-Files it creates belong to your user (podman maps it in).
+Files it creates belong to your user. With docker the container runs as
+your user; with podman it runs as `root`, which in rootless podman is your
+user outside the container and has no more rights than you.
 
 ## Where everything is
 
