@@ -451,7 +451,11 @@ step push "a push to main is deployed to staging, with no command" '
   push_main v2
   expect_http http://$NET.210:8080/ "hello v2 from urbex (staging)" 240
   git -C /work/gitops pull -q "$(gitops_remote)" main 2>/dev/null
-  git -C /work/gitops log -1 --format=%s | grep -q "hello main@" || fail "the deploy is not a commit to the gitops repo"'
+  git -C /work/gitops log -1 --format=%s | grep -q "hello main@" || fail "the deploy is not a commit to the gitops repo"
+  # The build ran in the slice whose memory is limited (urbforge/urbex-cli#226).
+  slice=$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.201 "cat /sys/fs/cgroup/urbexbuild.slice/memory.max /sys/fs/cgroup/urbexbuild.slice/memory.peak" | xargs)
+  echo "$slice" | grep -qE "^[1-9][0-9]+ [1-9][0-9]+$" || fail "the builds slice: limit and peak are \"$slice\", want two sizes"
+  echo "ok: the build ran under its memory limit (limit and peak: $slice)"'
 
 step telemetry "logs and resource metrics reach the observability stack, tagged platform, app or agent" '
   for _ in $(seq 1 30); do

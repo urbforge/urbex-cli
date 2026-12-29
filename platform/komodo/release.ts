@@ -14,7 +14,8 @@
 //
 // ARGS.WEBHOOK_BRANCH is the pushed ref without "refs/heads/" (a tag
 // arrives as "refs/tags/v1.4.2"); ARGS.WEBHOOK_BODY is Gitea's payload.
-// The [[URBEX_...]] values are Komodo variables set by urbex bootstrap.
+// The [[URBEX_...]] values are Komodo variables set by urbex bootstrap,
+// which puts release_logic.ts in front of this file.
 
 const GITEA = "[[URBEX_GITEA_URL]]";
 const GITEA_USER = "[[URBEX_GITEA_USER]]";
@@ -111,12 +112,34 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // project at once - the webhook of a push and 'urbex apply', or pushes in
 // quick succession - so each waits for a busy Build, and a commit whose
 // image already exists isn't built again.
+//
+// The builds run together and share one memory limit (BUILD_CGROUP): one
+// that runs out of it next to the others is tried once more, alone.
 async function buildCommit(builds: any[]): Promise<Record<string, string>> {
-  const tags = await Promise.all(builds.map((build: any) => buildOne(build.name)));
   const result: Record<string, string> = {};
-  builds.forEach((build: any, i: number) => (result[build.name] = tags[i]));
+  const failures: string[] = [];
+  const alone: string[] = [];
+  await Promise.all(builds.map(async (build: any) => {
+    try {
+      result[build.name] = await buildOne(build.name);
+    } catch (err) {
+      if (err instanceof OutOfMemory && builds.length > 1) alone.push(build.name);
+      else failures.push(err instanceof Error ? err.message : String(err));
+    }
+  }));
+  for (const name of alone) {
+    console.log(`${name} ran out of memory next to the other builds: building it again, alone.`);
+    try {
+      result[name] = await buildOne(name);
+    } catch (err) {
+      failures.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+  if (failures.length > 0) throw new Error(failures.join("\n\n"));
   return result;
 }
+
+class OutOfMemory extends Error {}
 
 async function buildOne(name: string): Promise<string> {
   const deadline = Date.now() + 30 * 60 * 1000;
@@ -128,11 +151,14 @@ async function buildOne(name: string): Promise<string> {
       await sleep(5000);
       continue;
     }
-    await komodo.write("UpdateBuild", { id: name, config: { commit } });
+    await komodo.write("UpdateBuild", { id: name, config: { commit, extra_args: [`--cgroup-parent=${BUILD_CGROUP}`] } });
     const update = await komodo.execute_and_poll("RunBuild", { build: name });
     if (update.success) return update.commit_hash || commit.slice(0, 7);
-    const busy = (update.logs ?? []).some((log: any) => /busy/i.test(`${log.stderr} ${log.stdout}`));
-    if (!busy) throw new Error(`build of ${commit.slice(0, 7)} failed for ${name}`);
+    const logs = update.logs ?? [];
+    if (!refusedAsBusy(logs)) {
+      const failure = buildFailure(name, commit, logs);
+      throw outOfMemory(logs) ? new OutOfMemory(failure) : new Error(failure);
+    }
     await sleep(5000);
   }
   throw new Error(`build of ${commit.slice(0, 7)} for ${name}: gave up waiting for the Build to be free`);

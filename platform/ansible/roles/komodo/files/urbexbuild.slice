@@ -1,0 +1,10 @@
+# Managed by urbex bootstrap (role komodo). Docker runs the builds' steps
+# in this cgroup (--cgroup-parent, set by the Action urbex-release).
+# urbex-build-limit.service sets its MemoryMax.
+[Unit]
+Description=Urbex image builds
+
+[Slice]
+MemoryAccounting=yes
+# Over the limit a build fails, instead of slowing everything down in swap.
+MemorySwapMax=0
