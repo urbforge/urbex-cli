@@ -197,7 +197,7 @@ func (o *Orchestrator) Plan(ctx context.Context, opts Options) error {
 		return fmt.Errorf("terraform plan: %w", err)
 	}
 	o.printKeptDisks()
-	changes, err := o.envChanges(opts.Env, envrepo.Repo{Path: opts.GitOpsRepoPath})
+	changes, err := o.envChanges(ctx, opts.Env, envrepo.Repo{Path: opts.GitOpsRepoPath})
 	if err != nil {
 		return err
 	}
@@ -336,7 +336,7 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	target.FileBackups = o.fileBackups(opts.Env)
-	changes, err := o.envChanges(opts.Env, repo)
+	changes, err := o.envChanges(ctx, opts.Env, repo)
 	if err != nil {
 		return err
 	}
@@ -517,7 +517,7 @@ func (o *Orchestrator) Deploy(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	changes, err := o.envChanges(opts.Env, repo)
+	changes, err := o.envChanges(ctx, opts.Env, repo)
 	if err != nil {
 		return err
 	}
@@ -558,7 +558,7 @@ func (o *Orchestrator) followMain(ctx context.Context, opts Options, repo envrep
 	if err != nil {
 		return err
 	}
-	changes, err := o.envChanges(opts.Env, repo)
+	changes, err := o.envChanges(ctx, opts.Env, repo)
 	if err != nil {
 		return err
 	}
@@ -719,7 +719,7 @@ func (o *Orchestrator) deployImages(ctx context.Context, opts Options, repo envr
 		return nil
 	}
 	// Only now: with nothing to update, nothing is pushed either.
-	changes, err := o.envChanges(opts.Env, repo)
+	changes, err := o.envChanges(ctx, opts.Env, repo)
 	if err != nil {
 		return err
 	}

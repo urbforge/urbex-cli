@@ -84,7 +84,7 @@ func summary(c EnvChange) string {
 	for _, p := range []struct {
 		name  string
 		names []string
-	}{{"added", c.Added}, {"changed", c.Changed}, {"removed", c.Removed}, {"unsure", c.Unsure}, {"kept", c.Kept}, {"deleted", c.Deleted}, {"only", c.OnlyHere}, {"secret", c.Secret}} {
+	}{{"added", c.Added}, {"changed", c.Changed}, {"removed", c.Removed}, {"unsure", c.Unsure}, {"kept", c.Kept}, {"deleted", c.Deleted}, {"only", c.OnlyHere}, {"secret", c.Secret}, {"literal", c.Literal}, {"expanded", c.Expanded}} {
 		if len(p.names) > 0 {
 			out = append(out, fmt.Sprintf("%s:%s", p.name, strings.Join(p.names, ",")))
 		}
@@ -252,9 +252,9 @@ func TestEnvChange_SecretsReferencesAndOddLines(t *testing.T) {
 	g := envFixture{t, Repo{Path: t.TempDir()}}
 	g.apply(m{"A": "one\ntwo $x"})
 	g.expect(g.apply(m{"A": "one\ntwo $x"}), "", `A="one\ntwo \$x"`)
-	for _, v := range []string{"", "x", `"quoted"`, `"a\nb"`, "a\nb", "a\r\nb \\ \" $x \\n", `"`} {
-		if got := plainValue(envValue(v)); got != v && envValue(got) != envValue(v) {
-			t.Errorf("plainValue(envValue(%q)) = %q", v, got)
+	for _, v := range []string{"${db.host}", "a\n${db.host}", "a\r\n${db.host} \\ \" $x \\n", `"${db.host}"`} {
+		if got := plainValue(recordValue(v)); got != v {
+			t.Errorf("plainValue(recordValue(%q)) = %q", v, got)
 		}
 	}
 }
@@ -328,4 +328,104 @@ func TestEnvChange_Timezone(t *testing.T) {
 	f.apply(m{"A": "1"})
 	f.repo.Timezone = ""
 	check(m{"A": "1"}, "Europe/Rome", "", true)
+}
+
+// Values that Compose would expand, cut or trim are quoted, and nothing
+// else is (urbforge/urbex-cli#244). What Compose makes of each was read
+// with `docker compose config` 5.6.1, the one in Periphery.
+func TestEnvValue_QuotesWhatComposeChanges(t *testing.T) {
+	for v, want := range map[string]string{
+		"": "", "plain": "plain", "a#b": "a#b", "#b": "#b", `it's "x"`: `it's "x"`, `back\slash\n`: `back\slash\n`,
+		"5$%": "5$%", "a$": "a$", "$1x": "$1x", "a\t#b": "a\t#b", "{\"k\": 1}": "{\"k\": 1}",
+		"pa$sword": `"pa\$sword"`, "a${HOME}b": `"a\${HOME}b"`, "$$x": `"\$\$x"`, `a\$b`: `"a\\\$b"`, "$_x": `"\$_x"`,
+		"a #b": `"a #b"`, " x": `" x"`, "x ": `"x "`, "x\t": "\"x\t\"",
+		`"quoted"`: `"\"quoted\""`, "'single'": `"'single'"`, `"`: `"\""`,
+		"one\ntwo": `"one\ntwo"`, `C:\dir $x`: `"C:\\dir \$x"`,
+	} {
+		if got := envValue(v); got != want {
+			t.Errorf("envValue(%q) = %s, want %s", v, got, want)
+		}
+	}
+}
+
+// An environment applied by an older urbex: the values Compose changed are
+// written again, quoted, and named apart from the edits of urbex.yaml.
+func TestEnvChange_LiteralValues(t *testing.T) {
+	yaml := m{"A": "pa$sword", "B": "a #b", "C": "1"}
+	for name, record := range map[string]bool{"with the record": true, "without": false} {
+		t.Run(name, func(t *testing.T) {
+			f := envFixture{t, Repo{Path: t.TempDir()}}
+			f.apply(yaml)
+			f.expect(f.apply(yaml), "", `A="pa\$sword" B="a #b" C=1`)
+			for _, file := range []string{ConfigFile, AppliedFile} {
+				old := strings.NewReplacer(`"pa\$sword"`, "pa$sword", `"a #b"`, "a #b").Replace(read(t, f.path(file)))
+				os.WriteFile(f.path(file), []byte(old), 0o644)
+			}
+			if !record {
+				os.Remove(f.path(AppliedFile))
+			}
+			c := f.apply(m{"A": "pa$sword", "B": "b #c", "C": "1"})
+			if record {
+				f.expect(c, "changed:A,B literal:A", `A="pa\$sword" B="b #c" C=1`)
+			} else {
+				f.expect(c, "changed:A kept:B literal:A expanded:B", `A="pa\$sword" B=a #b C=1`)
+			}
+			if !c.Restarts() {
+				t.Error("the service restarts with the whole value")
+			}
+		})
+	}
+}
+
+func TestEnvChange_ExpandedByHand(t *testing.T) {
+	f := envFixture{t, Repo{Path: t.TempDir()}}
+	f.apply(m{"A": "1"})
+	f.edit("A=1\n", strings.Join([]string{"A=1", "CUT=a #b", "VAR=x$y", `DOUBLE="x$y"`, `TWICE="a$$b"`,
+		"S1='x$y #z'", `S2="x\$y #z"`, `S3="x"  # $comment`, "S4=5$ a#b", "S5= x ", ""}, "\n"))
+	f.expect(f.apply(m{"A": "1"}), "expanded:CUT,DOUBLE,TWICE,VAR", f.vars())
+}
+
+// A deploy leaves the secrets read as the last apply left them.
+func TestWriteService_SecretsAsTheyAre(t *testing.T) {
+	repo := Repo{Path: t.TempDir()}
+	svc := manifest.Service{Name: "api", Port: 80}
+	links := &Links{Env: map[string]string{"URL": "http://db/?a=$b"}}
+	write := func(keep bool) (compose, generated string) {
+		t.Helper()
+		r := repo
+		r.KeepVariables = keep
+		if err := r.WriteService("prod", "shop", svc, "img", false, links); err != nil {
+			t.Fatal(err)
+		}
+		return read(t, repo.file("prod", "shop", "api", ComposeFile)), read(t, repo.file("prod", "shop", "api", GeneratedFile))
+	}
+	fresh, _ := write(false)
+	want := `    env_file:
+      - config.env
+      - path: ${URBEX_SECRETS_FILE:-secrets.env}
+        required: false
+        format: raw
+      - path: ${URBEX_SECRETS_LINES_FILE:-secrets.lines.env}
+        required: false
+      - urbex.env
+      - path: ${URBEX_GENERATED_SECRETS_FILE:-urbex.secrets.env}
+        required: false
+        format: raw
+      - path: ${URBEX_GENERATED_SECRETS_LINES_FILE:-urbex.secrets.lines.env}
+        required: false
+`
+	if !strings.Contains(fresh, want) {
+		t.Errorf("compose.yaml lacks\n%s\ngot\n%s", want, fresh)
+	}
+	if deployed, generated := write(true); deployed != fresh || !strings.Contains(generated, `URL="http://db/?a=\$b"`) {
+		t.Errorf("a deploy changed the format:\n%s\n%s", deployed, generated)
+	}
+
+	os.WriteFile(repo.file("prod", "shop", "api", ComposeFile), []byte("services: {}\n"), 0o644) // an older urbex's
+	if deployed, generated := write(true); strings.Contains(deployed, "raw") || strings.Contains(deployed, "LINES") || !strings.Contains(generated, "URL=http://db/?a=$b\n") {
+		t.Errorf("a deploy must leave the values as they were:\n%s\n%s", deployed, generated)
+	}
+	if applied, _ := write(false); applied != fresh {
+		t.Errorf("an apply brings the format:\n%s", applied)
+	}
 }

@@ -17,7 +17,7 @@ import (
 func waitFor(t *testing.T, budget int, answers string) string {
 	t.Helper()
 	var b strings.Builder
-	writeWait(&b, &Links{Waits: []Wait{{Name: "p", Host: "p", Port: 1, Healthcheck: "/"}}, WaitSeconds: budget})
+	writeWait(&b, &Links{Waits: []Wait{{Name: "p", Host: "p", Port: 1, Healthcheck: "/"}}, WaitSeconds: budget}, true)
 	compose := b.String()
 	start := strings.Index(compose, "        wait_for() {\n")
 	stop := strings.Index(compose[start:], "\n        }\n")

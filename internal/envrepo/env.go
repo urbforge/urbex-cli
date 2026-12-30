@@ -39,6 +39,19 @@ type EnvChange struct {
 	Kept, Deleted, OnlyHere []string
 	// Secret are in urbex.yaml and also secrets of the service, which win.
 	Secret []string
+	// Literal are the Changed ones whose value is the same in urbex.yaml:
+	// an older urbex wrote it so that Compose expanded or cut it, and now
+	// it arrives as it is (urbforge/urbex-cli#244).
+	Literal []string
+	// Expanded are written by hand in config.env so that Compose expands
+	// or cuts them.
+	Expanded []string
+	// LiteralSecrets are the secrets that Compose expanded or cut until
+	// now and that this apply passes as they are; SecretsUnread says that
+	// they could not be read, to tell. Filled by the caller, who can
+	// decrypt them.
+	LiteralSecrets []string
+	SecretsUnread  error
 
 	// Timezone and OldTimezone are the TZ the service gets from the
 	// platform's time zone and the one it has; "" is none, UTC. They are
@@ -51,7 +64,7 @@ type EnvChange struct {
 
 // Restarts reports whether the change restarts a running service.
 func (c EnvChange) Restarts() bool {
-	return !c.New && (c.ChangesTimezone() || len(c.Added)+len(c.Changed)+len(c.Removed) > 0)
+	return !c.New && (c.ChangesTimezone() || len(c.Added)+len(c.Changed)+len(c.Removed)+len(c.LiteralSecrets) > 0)
 }
 
 // ChangesTimezone reports whether an existing service changes time zone.
@@ -64,7 +77,7 @@ func (c EnvChange) ChangesTimezone() bool {
 func (r Repo) EnvChange(env, project string, svc manifest.Service) (EnvChange, error) {
 	c := EnvChange{Service: svc.Name, applied: map[string]string{}}
 	for k, v := range svc.EnvFor(env) {
-		c.applied[k] = envValue(v)
+		c.applied[k] = recordValue(v)
 	}
 	want := map[string]string{} // what belongs in config.env
 	for k, v := range configVars(svc.EnvFor(env)) {
@@ -132,6 +145,10 @@ func (r Repo) EnvChange(env, project string, svc manifest.Service) (EnvChange, e
 		wasReference := wasApplied && len(manifest.References(last)) > 0
 		switch {
 		case exists && current == v:
+		case exists && current == svc.EnvFor(env)[k] && !repeated[k]:
+			set[k] = v
+			c.Changed = append(c.Changed, k)
+			c.Literal = append(c.Literal, k)
 		case urbexs:
 			set[k] = v
 			c.Changed = append(c.Changed, k)
@@ -171,6 +188,11 @@ func (r Repo) EnvChange(env, project string, svc manifest.Service) (EnvChange, e
 			if _, ok := c.applied[k]; !ok {
 				c.OnlyHere = append(c.OnlyHere, k)
 			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(have)) {
+		if _, written := set[k]; !written && !unset[k] && expandedByHand(have[k]) {
+			c.Expanded = append(c.Expanded, k)
 		}
 	}
 	c.config = editEnv(string(data), set, unset)
@@ -378,23 +400,25 @@ func editEnv(data string, set map[string]string, unset map[string]bool) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// envValue is a variable's value as written in an env file: as it is in
-// urbex.yaml, but for one with several lines, which would otherwise end
-// at the first.
-func envValue(v string) string {
+// recordValue is a variable's value in the record: as config.env has it,
+// or, for one with a reference, as it is in urbex.yaml, on one line.
+func recordValue(v string) string {
+	if len(manifest.References(v)) == 0 {
+		return envValue(v)
+	}
 	if !strings.ContainsAny(v, "\r\n") {
 		return v
 	}
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "\r", `\r`, "\n", `\n`).Replace(v) + `"`
+	return `"` + envEscaper.Replace(v) + `"`
 }
 
-// plainValue undoes envValue.
+// plainValue undoes recordValue, for a value with a reference.
 func plainValue(v string) string {
 	if len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
 		return v
 	}
 	plain := strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\$`, `$`, `\r`, "\r", `\n`, "\n").Replace(v[1 : len(v)-1])
-	if envValue(plain) != v {
+	if recordValue(plain) != v {
 		return v // written like this in urbex.yaml
 	}
 	return plain

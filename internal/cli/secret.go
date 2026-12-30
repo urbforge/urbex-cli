@@ -81,6 +81,9 @@ process list:
 
   printf %s "$DB_PASSWORD" | urbex secret set prod api DB_PASSWORD
 
+The service gets the value exactly as it is, $, quotes and several lines
+included; a newline at the end is left out.
+
 The encrypted file is committed and pushed to the GitOps repo; Komodo
 then redeploys the service with the new value.`,
 		Args: cobra.ExactArgs(3),
@@ -104,8 +107,14 @@ then redeploys the service with the new value.`,
 			if value == "" {
 				return fmt.Errorf("no value on standard input (to remove a secret, use 'urbex secret unset')")
 			}
-			if strings.ContainsAny(value, "\n\r") {
-				return fmt.Errorf("multi-line values are not supported")
+			// Until an apply with this version, Compose still changes some
+			// values, and can't take several lines (urbforge/urbex-cli#244).
+			literal, err := repo.LiteralSecrets(env, p.Manifest.Project, service)
+			if err != nil {
+				return err
+			}
+			if !literal && strings.ContainsAny(value, "\n\r") {
+				return fmt.Errorf("a value with several lines needs 'urbex apply %s' first: %s was last applied by an older urbex", env, env)
 			}
 			store, err := secrets.NewStore(p.creds.AgeKey)
 			if err != nil {
@@ -119,6 +128,9 @@ then redeploys the service with the new value.`,
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Set %s for %s (%s); Komodo redeploys it with the new value.\n", key, service, env)
+			if !literal && envrepo.ComposeChanges(value) {
+				fmt.Fprintf(cmd.OutOrStdout(), "The service gets it cut or changed, for its $, \" #\" or quotes, until the next 'urbex apply %s'.\n", env)
+			}
 			return nil
 		},
 	}
