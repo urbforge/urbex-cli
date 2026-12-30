@@ -36,6 +36,21 @@ func LoadTyped(path string) (*Manifest, *ValidationResult, error) {
 	return &m, result, nil
 }
 
+// LoadInvalid decodes a manifest that fails the schema, to look for its
+// other errors; nil if it can't be decoded. Not for anything else.
+func LoadInvalid(path string) *Manifest {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var m Manifest
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		return nil
+	}
+	m.normalize()
+	return &m
+}
+
 // normalize fills in what urbex.yaml implies: an application that joins
 // another's network uses it, so that it starts once the other is ready.
 func (m *Manifest) normalize() {

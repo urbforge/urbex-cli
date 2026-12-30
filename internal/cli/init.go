@@ -20,8 +20,8 @@ func newInitCmd() *cobra.Command {
 		Short: "Generate or validate the urbex.yaml app manifest",
 		Long: `If the manifest file does not exist, urbex init creates a starter
 urbex.yaml for the app to be edited (typically by the LLM developing the
-app). If it already exists, urbex init instead validates it against the
-urbex manifest schema and reports any errors.
+app). If it already exists, urbex init instead validates it, as urbex
+validate does.
 
 See docs/reference/manifest.md in urbforge/urbex.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -65,22 +65,4 @@ func scaffoldManifest(out io.Writer, manifestPath, project string) error {
 	fmt.Fprintf(out, "Created %s for project %q.\n", manifestPath, project)
 	fmt.Fprintln(out, "Declare a frontend and/or services in it, then run 'urbex init' again to validate.")
 	return nil
-}
-
-func validateManifest(out io.Writer, manifestPath string) error {
-	result, err := manifest.ValidateFile(manifestPath)
-	if err != nil {
-		return fmt.Errorf("validating %s: %w", manifestPath, err)
-	}
-
-	if len(result.Errors) == 0 {
-		fmt.Fprintf(out, "%s is valid.\n", manifestPath)
-		return nil
-	}
-
-	fmt.Fprintf(out, "%s failed validation (%d error(s)):\n", manifestPath, len(result.Errors))
-	for _, e := range result.Errors {
-		fmt.Fprintf(out, "  - %s\n", e)
-	}
-	return fmt.Errorf("%s failed validation", manifestPath)
 }
