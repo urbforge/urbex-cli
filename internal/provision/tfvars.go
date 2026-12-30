@@ -69,8 +69,9 @@ type tfVars struct {
 
 // writeTFVars renders the project's terraform.auto.tfvars.json;
 // nameservers are its LXCs' (Technitium, then its forwarders). The
-// applications with machine: vm go in vms, cloned from vmCloneVMID.
-func writeTFVars(tfDir string, cfg *platform.Config, project, env string, services []manifest.Service, allocations map[string]allocation.Entry, prefixLen int, nameservers []string, cloneVMID, vmCloneVMID int) error {
+// applications with machine: vm go in vms, cloned from vmCloneVMID. kept
+// are the machines whose disk stays larger than their applications ask.
+func writeTFVars(tfDir string, cfg *platform.Config, project, env string, services []manifest.Service, allocations map[string]allocation.Entry, prefixLen int, nameservers []string, cloneVMID, vmCloneVMID int, kept []keptDisk) error {
 	svcVars := make(map[string]serviceVars, len(services))
 	vmVars := map[string]serviceVars{}
 	graph := &manifest.Manifest{Services: services}
@@ -86,16 +87,21 @@ func writeTFVars(tfDir string, cfg *platform.Config, project, env string, servic
 			if err != nil {
 				return err
 			}
-			diskGB, err := sizeparse.GB(resources.Disk)
-			if err != nil {
-				return err
-			}
 			order, upDelay := startupOrder(graph, svc)
 			v.Cores += resources.CPU
 			v.MemoryMB += memMB
-			v.DiskGB += diskGB
 			v.StartupOrder = max(v.StartupOrder, order)
 			v.StartupUpDelay = max(v.StartupUpDelay, upDelay)
+		}
+		diskGB, err := groupDiskGB(g)
+		if err != nil {
+			return err
+		}
+		v.DiskGB = diskGB
+		for _, d := range kept {
+			if d.Hostname == hostname {
+				v.DiskGB = d.CurrentGB
+			}
 		}
 		target := svcVars
 		if g.IsVM() {

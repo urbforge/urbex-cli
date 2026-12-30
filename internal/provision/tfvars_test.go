@@ -45,7 +45,7 @@ func TestWriteTFVars_VMsApart(t *testing.T) {
 		"hello-api-prod":    {VMID: 9100, IP: "192.168.1.210"},
 		"hello-backup-prod": {VMID: 9101, IP: "192.168.1.211"},
 	}
-	if err := writeTFVars(dir, cfg, "hello", "prod", services, allocations, 24, nil, 9090, 9080); err != nil {
+	if err := writeTFVars(dir, cfg, "hello", "prod", services, allocations, 24, nil, 9090, 9080, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, "terraform.auto.tfvars.json"))
@@ -79,7 +79,7 @@ func TestWriteTFVars_GroupIsOneMachine(t *testing.T) {
 		"media-arr-prod":      {VMID: 9100, IP: "192.168.1.210"},
 		"media-jellyfin-prod": {VMID: 9101, IP: "192.168.1.211"},
 	}
-	if err := writeTFVars(dir, cfg, "media", "prod", services, allocations, 24, nil, 9090, 9080); err != nil {
+	if err := writeTFVars(dir, cfg, "media", "prod", services, allocations, 24, nil, 9090, 9080, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, "terraform.auto.tfvars.json"))

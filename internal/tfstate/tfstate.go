@@ -64,10 +64,12 @@ func ForgetVanished(ctx context.Context, lister ContainerLister, node string, ru
 }
 
 // Container is a Proxmox LXC or VM in a Terraform state: its resource
-// address and VMID.
+// address and VMID, and its root disk's size at the last refresh.
 type Container struct {
 	Address string
 	VMID    int
+	VM      bool
+	DiskGB  int
 }
 
 // Containers lists the Proxmox LXCs and VMs in a Terraform state file
@@ -83,6 +85,10 @@ func Containers(state []byte) ([]Container, error) {
 				IndexKey   any `json:"index_key"`
 				Attributes struct {
 					VMID int `json:"vm_id"`
+					Disk []struct {
+						Interface string  `json:"interface"` // a VM's only
+						Size      float64 `json:"size"`
+					} `json:"disk"`
 				} `json:"attributes"`
 			} `json:"instances"`
 		} `json:"resources"`
@@ -106,7 +112,13 @@ func Containers(state []byte) ([]Container, error) {
 			case float64:
 				address += "[" + strconv.Itoa(int(k)) + "]"
 			}
-			out = append(out, Container{Address: address, VMID: inst.Attributes.VMID})
+			c := Container{Address: address, VMID: inst.Attributes.VMID, VM: r.Type == "proxmox_virtual_environment_vm"}
+			for _, d := range inst.Attributes.Disk {
+				if !c.VM || d.Interface == "scsi0" {
+					c.DiskGB = int(d.Size)
+				}
+			}
+			out = append(out, c)
 		}
 	}
 	return out, nil
