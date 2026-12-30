@@ -7,7 +7,9 @@
 //   - a push to main builds every service of the project at that commit
 //     (image tag: the short commit hash), then sets every environment
 //     that follows main - in practice staging - to it, with a commit to
-//     the GitOps repo; Komodo deploys from there;
+//     the GitOps repo; Komodo deploys from there. After several pushes in
+//     a row only the build in progress and the last commit's run: a run
+//     whose commit is no longer main's head builds nothing;
 //   - a release tag (vX.Y.Z) gives the tagged commit's images the tag
 //     X.Y.Z, without rebuilding them if main already built that commit;
 //   - anything else is ignored.
@@ -115,33 +117,54 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 //
 // The builds run together and share one memory limit (BUILD_CGROUP): one
 // that runs out of it next to the others is tried once more, alone.
-async function buildCommit(builds: any[]): Promise<Record<string, string>> {
+//
+// With onlyHead (a push to main), no build starts once main has moved on:
+// buildCommit throws Superseded. A build already running ends: with
+// continuous pushes none would, otherwise.
+async function buildCommit(builds: any[], onlyHead: boolean): Promise<Record<string, string>> {
   const result: Record<string, string> = {};
   const failures: string[] = [];
   const alone: any[] = [];
+  let superseded: Superseded | undefined;
   await Promise.all(builds.map(async (build: any) => {
     try {
-      result[build.name] = await buildOne(build);
+      result[build.name] = await buildOne(build, onlyHead);
     } catch (err) {
-      if (err instanceof OutOfMemory && builds.length > 1) alone.push(build);
+      if (err instanceof Superseded) superseded = err;
+      else if (err instanceof OutOfMemory && builds.length > 1) alone.push(build);
       else failures.push(err instanceof Error ? err.message : String(err));
     }
   }));
   for (const build of alone) {
     console.log(`${build.name} ran out of memory next to the other builds: building it again, alone.`);
     try {
-      result[build.name] = await buildOne(build);
+      result[build.name] = await buildOne(build, onlyHead);
     } catch (err) {
-      failures.push(err instanceof Error ? err.message : String(err));
+      if (err instanceof Superseded) superseded = err;
+      else failures.push(err instanceof Error ? err.message : String(err));
     }
   }
   if (failures.length > 0) throw new Error(failures.join("\n\n"));
+  if (superseded) throw superseded;
   return result;
 }
 
 class OutOfMemory extends Error {}
 
-async function buildOne(build: any): Promise<string> {
+/** main has moved on to `head`: that commit's run builds and deploys it. */
+class Superseded extends Error {
+  constructor(readonly head: string) {
+    super(`main has moved on to ${head.slice(0, 7)}`);
+  }
+}
+
+/** The newer commit main has moved on to, if any. */
+async function newerMain(): Promise<string | undefined> {
+  const head = await gitea("GET", `/repos/${repo}/branches/${TRUNK}`);
+  return supersededBy(head?.commit?.id, commit);
+}
+
+async function buildOne(build: any, onlyHead: boolean): Promise<string> {
   const name: string = build.name;
   const deadline = Date.now() + 30 * 60 * 1000;
   while (Date.now() < deadline) {
@@ -152,6 +175,8 @@ async function buildOne(build: any): Promise<string> {
       await sleep(5000);
       continue;
     }
+    const newer = onlyHead ? await newerMain() : undefined;
+    if (newer) throw new Superseded(newer);
     await komodo.write("UpdateBuild", { id: name, config: { commit, extra_args: buildArguments(build.config.extra_args ?? []) } });
     const update = await komodo.execute_and_poll("RunBuild", { build: name });
     if (update.success) return update.commit_hash || commit.slice(0, 7);
@@ -177,11 +202,8 @@ function b64decode(s: string): string {
 async function followMain(tags: Record<string, string>) {
   // Runs can finish out of order: only main's head moves environments,
   // or a slow build of an older push would undo a newer one.
-  const head = await gitea("GET", `/repos/${repo}/branches/${TRUNK}`);
-  if (head?.commit?.id && head.commit.id !== commit) {
-    console.log(`main has moved on to ${head.commit.id.slice(0, 7)}: its run deploys it, not ${commit.slice(0, 7)}.`);
-    return;
-  }
+  const newer = await newerMain();
+  if (newer) throw new Superseded(newer);
   for (let attempt = 1; ; attempt++) {
     try {
       return await setFollowers(tags);
@@ -239,8 +261,12 @@ if (!repo || !/^[0-9a-f]{40}$/.test(commit) || /^0+$/.test(commit)) {
 } else if (ref === TRUNK) {
   const builds = await projectBuilds();
   console.log(`Building ${repo} main@${commit.slice(0, 7)}: ${builds.map((b: any) => b.name).join(", ")}`);
-  const tags = await buildCommit(builds);
-  await followMain(tags);
+  try {
+    await followMain(await buildCommit(builds, true));
+  } catch (err) {
+    if (!(err instanceof Superseded)) throw err;
+    console.log(`${err.message}: its run builds and deploys it, not ${commit.slice(0, 7)}.`);
+  }
 } else if (release) {
   const version = `${release[1]}.${release[2]}.${release[3]}`;
   const tag = await gitea("GET", `/repos/${repo}/tags/${encodeURIComponent(ref.slice("refs/tags/".length))}`);
@@ -249,7 +275,8 @@ if (!repo || !/^[0-9a-f]{40}$/.test(commit) || /^0+$/.test(commit)) {
   const builds = await projectBuilds();
   console.log(`Releasing ${repo} ${version} (${commit.slice(0, 7)}): ${builds.map((b: any) => b.name).join(", ")}`);
   // Main normally built this commit already: reuse its images. Build
-  // the ones it didn't (a tag on a commit that never was main's head).
+  // the ones it didn't (a tag on a commit that never was main's head, or
+  // one that main had moved on from before its build started).
   const missing: any[] = [];
   for (const build of builds) {
     const token = await registryToken(build.name);
@@ -257,7 +284,7 @@ if (!repo || !/^[0-9a-f]{40}$/.test(commit) || /^0+$/.test(commit)) {
   }
   if (missing.length > 0) {
     console.log(`Building ${missing.map((b: any) => b.name).join(", ")}: main never built ${commit.slice(0, 7)}.`);
-    await buildCommit(missing);
+    await buildCommit(missing, false);
   }
   for (const build of builds) {
     const token = await registryToken(build.name);
