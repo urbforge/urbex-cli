@@ -63,8 +63,8 @@ func TestWriteService_GeneratesComposeAndSeedsConfigOnce(t *testing.T) {
 		t.Errorf("a new service must have no version yet, stat err = %v", err)
 	}
 
-	// The GitOps repo is authoritative from here on: a second apply,
-	// with a changed manifest, regenerates compose.yaml only.
+	// A second apply, with a changed manifest, regenerates compose.yaml;
+	// what was edited by hand in config.env stays (see env_test.go).
 	os.WriteFile(filepath.Join(dir, ConfigFile), []byte("LOG_LEVEL=warn\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, SecretsFile), []byte("X=ENC[..]\nsops_version=3\n"), 0o644)
 	changed := service()

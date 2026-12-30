@@ -15,8 +15,10 @@ func newPlanCmd() *cobra.Command {
 		Short: "Compute the infrastructure changes needed for an environment",
 		Long: `Reads urbex.yaml, allocates a VMID/IP for each declared service's LXC
 (one per service per environment), materializes the Terraform module for
-this project+env into the GitOps repo, and runs 'terraform plan'. Does
-not apply anything or run Ansible - see 'urbex apply' for that.
+this project+env into the GitOps repo, and runs 'terraform plan'. Then
+names the variables of each service that apply would add, change or
+remove, and those edited by hand, which it keeps. Does not apply
+anything or run Ansible - see 'urbex apply' for that.
 
 Like apply, it refuses an urbex.yaml that isn't committed in the git
 repository at --repo-dir while the project has no main branch on Forgejo.

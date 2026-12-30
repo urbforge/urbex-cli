@@ -133,14 +133,17 @@ func (r Repo) Exists(env, project string) bool {
 }
 
 // WriteService writes what urbex owns in a service's folder: it always
-// regenerates compose.yaml from the manifest, and creates config.env
-// (from the manifest's env block), an empty secrets file, and - if
-// followMain - a version file that follows main, only if they don't
-// exist yet. Afterwards the GitOps repo is where an environment's
-// configuration, secrets, and version are changed.
+// regenerates compose.yaml from the manifest, brings the manifest's env
+// block to config.env, except what was edited there by hand (see
+// EnvChange), and creates an empty secrets file and - if followMain - a
+// version file that follows main, only if they don't exist yet.
 func (r Repo) WriteService(env, project string, svc manifest.Service, image string, followMain bool, links *Links) error {
 	dir := filepath.Join(r.Path, filepath.FromSlash(ServiceDir(env, project, svc.Name)))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// First: it reads the generated files as the last apply left them.
+	if err := r.writeEnv(env, project, svc); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, ComposeFile), []byte(renderCompose(env, project, svc, image, links)), 0o644); err != nil {
@@ -159,12 +162,6 @@ func (r Repo) WriteService(env, project string, svc manifest.Service, image stri
 			return err
 		}
 		if err := ensureGeneratedSecrets(filepath.Join(dir, GeneratedSecretsFile)); err != nil {
-			return err
-		}
-	}
-	configPath := filepath.Join(dir, ConfigFile)
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		if err := os.WriteFile(configPath, []byte(renderConfig(configVars(svc.EnvFor(env)))), 0o644); err != nil {
 			return err
 		}
 	}
@@ -556,11 +553,16 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// configHeader is the first line of every config.env urbex creates, in
+// every version.
+const configHeader = "# Non-secret configuration of this service in this environment, as\n"
+
 func renderConfig(vars map[string]string) string {
 	var b strings.Builder
-	b.WriteString("# Non-secret configuration of this service in this environment, as\n")
-	b.WriteString("# KEY=value lines. Edit it here and push: Komodo redeploys. Secrets go\n")
-	b.WriteString("# in " + SecretsFile + " (urbex secret set).\n")
+	b.WriteString(configHeader)
+	b.WriteString("# KEY=value lines. urbex apply brings the changes of env in urbex.yaml\n")
+	b.WriteString("# here; a value edited here is kept instead. Push: Komodo redeploys.\n")
+	b.WriteString("# Secrets go in " + SecretsFile + " (urbex secret set).\n")
 	keys := make([]string, 0, len(vars))
 	for k := range vars {
 		keys = append(keys, k)

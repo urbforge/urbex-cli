@@ -193,6 +193,11 @@ func (o *Orchestrator) Plan(ctx context.Context, opts Options) error {
 	if err := o.Runner.Run(ctx, runner.Command{Dir: tfDir, Name: "terraform", Args: []string{"plan"}, Env: env}); err != nil {
 		return fmt.Errorf("terraform plan: %w", err)
 	}
+	changes, err := o.envChanges(opts.Env, envrepo.Repo{Path: opts.GitOpsRepoPath})
+	if err != nil {
+		return err
+	}
+	o.printEnvChanges(opts.Env, changes, true)
 	return nil
 }
 
@@ -326,9 +331,14 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	target.FileBackups = o.fileBackups(opts.Env)
+	changes, err := o.envChanges(opts.Env, repo)
+	if err != nil {
+		return err
+	}
 	if err := o.Rollout.SetupEnv(ctx, target, repo); err != nil {
 		return err
 	}
+	o.printEnvChanges(opts.Env, changes, false)
 	if err := o.pinImages(ctx, repo, opts.Env); err != nil {
 		return err
 	}
@@ -499,9 +509,14 @@ func (o *Orchestrator) Deploy(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
+	changes, err := o.envChanges(opts.Env, repo)
+	if err != nil {
+		return err
+	}
 	if err := o.Rollout.WriteEnv(target, repo); err != nil {
 		return err
 	}
+	o.printEnvChanges(opts.Env, changes, false)
 	before, err := o.versions(repo, opts.Env)
 	if err != nil {
 		return err
@@ -535,9 +550,14 @@ func (o *Orchestrator) followMain(ctx context.Context, opts Options, repo envrep
 	if err != nil {
 		return err
 	}
+	changes, err := o.envChanges(opts.Env, repo)
+	if err != nil {
+		return err
+	}
 	if err := o.Rollout.WriteEnv(target, repo); err != nil {
 		return err
 	}
+	o.printEnvChanges(opts.Env, changes, false)
 	current, err := o.versions(repo, opts.Env)
 	if err != nil {
 		return err
@@ -659,9 +679,6 @@ func (o *Orchestrator) deployImages(ctx context.Context, opts Options, repo envr
 	if err != nil {
 		return err
 	}
-	if err := o.Rollout.WriteEnv(target, repo); err != nil {
-		return err
-	}
 	var changed []manifest.Service
 	for _, svc := range apps {
 		tag := svc.Version
@@ -693,6 +710,15 @@ func (o *Orchestrator) deployImages(ctx context.Context, opts Options, repo envr
 	if len(changed) == 0 {
 		return nil
 	}
+	// Only now: with nothing to update, nothing is pushed either.
+	changes, err := o.envChanges(opts.Env, repo)
+	if err != nil {
+		return err
+	}
+	if err := o.Rollout.WriteEnv(target, repo); err != nil {
+		return err
+	}
+	o.printEnvChanges(opts.Env, changes, false)
 	verb := "update"
 	if opts.Version != "" {
 		verb = "deploy " + opts.Version + " of " + opts.App + " to"

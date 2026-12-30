@@ -577,6 +577,24 @@ step unrelated "the unrelated commit did not restart staging either" '
   [ -n "$before" ] && [ "$before" = "$after" ] || fail "staging was restarted ($before -> $after)"
   echo "ok: staging untouched since $before"'
 
+step env "variables added, changed and removed in urbex.yaml reach the service; one edited by hand stays (urbforge/urbex-cli#230)" '
+  vars() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.210 "docker exec hello-api-staging-app-1 env" | grep -E "^(E2E_ONE|E2E_TWO|GREETING_ENV)=" | sort | tr "\n" " "; }
+  with() { sed "s/^        GREETING_ENV: staging/&\n$1/" urbex.yaml >/tmp/env.yaml; }
+  with "        E2E_ONE: one\n        E2E_TWO: two"
+  urbex apply staging --file /tmp/env.yaml | tee /tmp/env.log
+  grep -q "api: added E2E_ONE, E2E_TWO - it restarts" /tmp/env.log || fail "apply should name the added variables"
+  grep -q "GREETING_ENV: kept as edited by hand" /tmp/env.log || fail "apply should name the value edited by hand"
+  [ "$(vars)" = "E2E_ONE=one E2E_TWO=two GREETING_ENV=edited-by-hand " ] || fail "added: the container has $(vars)"
+  with "        E2E_ONE: other"
+  urbex plan staging --file /tmp/env.yaml | tee /tmp/env.log
+  grep -q "api: changed E2E_ONE; removed E2E_TWO - apply restarts it" /tmp/env.log || fail "plan should name the changed and removed variables"
+  if grep -q "E2E_ONE.*other" /tmp/env.log; then fail "plan prints a value"; fi
+  urbex apply staging --file /tmp/env.yaml
+  [ "$(vars)" = "E2E_ONE=other GREETING_ENV=edited-by-hand " ] || fail "changed and removed: the container has $(vars)"
+  urbex apply staging
+  [ "$(vars)" = "GREETING_ENV=edited-by-hand " ] || fail "back to urbex.yaml: the container has $(vars)"
+  echo "ok: the container follows urbex.yaml, and keeps what was edited by hand"'
+
 step pushes "pushes in a row, and secrets set in a row: the last values run, no run of the Procedure fails" '
   cd /work/gitops
   git pull -q "$(gitops_remote)" main 2>/dev/null
