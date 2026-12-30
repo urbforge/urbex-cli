@@ -187,9 +187,10 @@ type SystemCommand struct {
 	ShellMode bool   `json:"shell_mode"`
 }
 
-// EnsureBuild creates the named Build with cfg, or updates it in place.
+// EnsureBuild creates the named Build with cfg, or updates it in place. A
+// Build that is running - a push has just started it - is waited for.
 func (c *Client) EnsureBuild(ctx context.Context, name string, cfg BuildConfig) error {
-	return c.ensureResource(ctx, "Build", name, cfg)
+	return c.whenNotBusy(ctx, func() error { return c.ensureResource(ctx, "Build", name, cfg) })
 }
 
 // StackConfig is the subset of Komodo's StackConfig urbex sets: a
@@ -261,8 +262,11 @@ func (c *Client) whenNotBusy(ctx context.Context, change func() error) error {
 	deadline := time.Now().Add(BusyTimeout)
 	for {
 		err := change()
-		if err == nil || !strings.Contains(err.Error(), "busy") || time.Now().After(deadline) {
+		if err == nil || !strings.Contains(err.Error(), "busy") {
 			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w - still busy after %s: see what is running in Komodo, wait for it to end or cancel it, then run the command again", err, BusyTimeout)
 		}
 		select {
 		case <-ctx.Done():

@@ -107,6 +107,43 @@ func TestEnsureBuild_CreatesWhenMissing(t *testing.T) {
 	}
 }
 
+// urbforge/urbex-cli#234: Komodo refuses to change a Build that is
+// running; EnsureBuild waits for it, up to BusyTimeout.
+func TestEnsureBuild_WaitsForARunningBuild(t *testing.T) {
+	refusals, updates := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/read/ListBuilds":
+			w.Write([]byte(`[{"name":"hello-api"}]`))
+		case "/write/UpdateBuild":
+			updates++
+			if updates <= refusals {
+				http.Error(w, `{"error":"Build busy"}`, http.StatusInternalServerError)
+				return
+			}
+			w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	c := New(server.URL, "k", "s")
+	c.pollInterval = time.Millisecond
+
+	refusals = 3
+	if err := c.EnsureBuild(context.Background(), "hello-api", BuildConfig{}); err != nil || updates != 4 {
+		t.Errorf("busy, then free: %v after %d updates, want none after 4", err, updates)
+	}
+
+	defer func(d time.Duration) { BusyTimeout = d }(BusyTimeout)
+	BusyTimeout = 5 * time.Millisecond
+	refusals, updates = 1_000_000, 0
+	err := c.EnsureBuild(context.Background(), "hello-api", BuildConfig{})
+	if err == nil || !strings.Contains(err.Error(), "hello-api") || !strings.Contains(err.Error(), "still busy after 5ms") || !strings.Contains(err.Error(), "run the command again") {
+		t.Errorf("always busy: %v, want the Build named and what to do", err)
+	}
+}
+
 func TestWaitUpdateAndExplainFailure(t *testing.T) {
 	polls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
