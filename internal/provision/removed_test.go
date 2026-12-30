@@ -202,8 +202,8 @@ func TestApply_RemovedApplicationWithVolumes(t *testing.T) {
 
 	var extra string
 	f.o.Runner = runnerCalls{f.o.Runner, func(name string, args []string) {
-		if i := slices.Index(args, "--extra-vars"); name == "ansible-playbook" && i > 0 {
-			extra = args[i+1]
+		if i := slices.IndexFunc(args, func(a string) bool { return strings.Contains(a, "urbex_removed_volume_paths") }); name == "ansible-playbook" && i > 0 {
+			extra = args[i]
 		}
 	}}
 	f.opts.DeleteData = true

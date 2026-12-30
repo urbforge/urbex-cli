@@ -103,6 +103,12 @@ type fakeRollout struct {
 	removeErr error
 	// removeErrOnce: only the first time.
 	removeErrOnce bool
+	// machines is what Machines returns, by service; takenDown are the
+	// services TakeDownMoved was asked for, takeDownErr fails it.
+	machines    map[string]string
+	machinesErr error
+	takenDown   []string
+	takeDownErr error
 	// mainVersion is what a build of main sets following environments to.
 	mainVersion string
 	releases    []forge.Tag
@@ -246,6 +252,15 @@ func (f *fakeRollout) RemoveServices(ctx context.Context, project, env string, s
 		f.removeErr = nil
 	}
 	return err
+}
+
+func (f *fakeRollout) Machines(context.Context, string, string, []string) (map[string]string, error) {
+	return f.machines, f.machinesErr
+}
+
+func (f *fakeRollout) TakeDownMoved(_ context.Context, _, _, service string) error {
+	f.takenDown = append(f.takenDown, service)
+	return f.takeDownErr
 }
 
 func (f *fakeRollout) RemoveHosts(ctx context.Context, hosts []string, repo envrepo.Repo) error {

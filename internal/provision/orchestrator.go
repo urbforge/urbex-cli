@@ -61,6 +61,8 @@ type Rollouter interface {
 	WaitDeployed(ctx context.Context, t rollout.Target, repo envrepo.Repo) ([]rollout.Deployed, error)
 	RemoveEnv(ctx context.Context, t rollout.Target) error
 	RemoveServices(ctx context.Context, project, env string, services []string, staying map[string]bool) error
+	Machines(ctx context.Context, project, env string, services []string) (map[string]string, error)
+	TakeDownMoved(ctx context.Context, project, env, service string) error
 	RemoveHosts(ctx context.Context, hosts []string, repo envrepo.Repo) error
 	RemoveBuilds(ctx context.Context, project string, services []string) error
 	RemoveServers(ctx context.Context, t rollout.Target) error
@@ -108,7 +110,7 @@ type Orchestrator struct {
 	// wasn't wired up (no credentials yet), not that it is disabled.
 	Technitium TechnitiumAPI
 	Out        io.Writer
-	// Rollout drives Komodo; required by everything but Plan.
+	// Rollout drives Komodo; Plan only asks it where the services run.
 	Rollout Rollouter
 	// Images pins the applications from published images to a digest;
 	// required by apply and deploy when the manifest has any.
@@ -219,6 +221,7 @@ func (o *Orchestrator) Plan(ctx context.Context, opts Options) error {
 		return err
 	}
 	o.printRemoved(opts.Env, removed, true, false)
+	o.printMoves(ctx, opts.Env)
 	return nil
 }
 
@@ -266,7 +269,11 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := o.refuseMovedVolumes(ctx, opts.Env, allocations, existed, opts.DeleteData); err != nil {
+	machines, err := o.machines(ctx, opts.Env)
+	if err != nil {
+		return err
+	}
+	if err := o.refuseMovedVolumes(ctx, opts.Env, machines, allocations, existed, opts.DeleteData); err != nil {
 		return err
 	}
 	repo := envrepo.Repo{Path: opts.GitOpsRepoPath}
@@ -304,6 +311,12 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 		}
 		fmt.Fprintf(o.Out, "%v - trying again once the machines are configured.\n", stacksLeft)
 	}
+	movedLeft := o.takeDownMoved(ctx, opts.Env, o.movedServices(opts.Env, machines), staying)
+	defer func() {
+		if err != nil {
+			o.printStillRunning(opts.Env, movedLeft)
+		}
+	}()
 	if err := runner.TerraformChange(ctx, o.Runner, o.Out, tfDir, "apply", env); err != nil {
 		return err
 	}
@@ -368,9 +381,14 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 		return fmt.Errorf("writing ansible inventory: %w", err)
 	}
 	o.Progress.Begin(PhaseConfigure)
-	if err := o.runAnsible(ctx, opts, removedVolumes); err != nil {
+	elsewhere, err := o.elsewhereVar(opts.Env, removed)
+	if err != nil {
 		return err
 	}
+	if err := o.runAnsible(ctx, opts, removedVolumes, elsewhere); err != nil {
+		return err
+	}
+	movedLeft = nil // the playbook took them down
 
 	o.Progress.Begin(PhaseKomodo)
 	if err := o.Rollout.SetupProject(ctx, o.Manifest.Project, o.Manifest.Deployables()); err != nil {
@@ -1403,12 +1421,15 @@ func (o *Orchestrator) Destroy(ctx context.Context, opts Options) error {
 	return nil
 }
 
-// runAnsible runs the project playbook, with extraVars (JSON) if any.
-func (o *Orchestrator) runAnsible(ctx context.Context, opts Options, extraVars string) error {
+// runAnsible runs the project playbook, with each of extraVars (JSON)
+// that isn't empty.
+func (o *Orchestrator) runAnsible(ctx context.Context, opts Options, extraVars ...string) error {
 	ansibleDir := filepath.Join(opts.GitOpsRepoPath, "ansible", "projects", o.Manifest.Project, opts.Env)
 	args := []string{"-i", "inventory.yml", filepath.Join(opts.GitOpsRepoPath, "ansible", "project-playbook.yml")}
-	if extraVars != "" {
-		args = append(args, "--extra-vars", extraVars)
+	for _, vars := range extraVars {
+		if vars != "" {
+			args = append(args, "--extra-vars", vars)
+		}
 	}
 	if err := o.Runner.Run(ctx, runner.Command{
 		Dir:  ansibleDir,

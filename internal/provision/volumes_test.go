@@ -491,16 +491,24 @@ func TestRefuseMovedVolumes(t *testing.T) {
 	}}}
 	allocations := map[string]allocation.Entry{"media-arr-prod": {VMID: 9100}, "media-radarr-prod": {VMID: 9101}}
 	existing := map[int]bool{9100: true}
-	err := o.refuseMovedVolumes(context.Background(), "prod", allocations, existing, false)
+	err := o.refuseMovedVolumes(context.Background(), "prod", nil, allocations, existing, false)
 	if err == nil || !strings.Contains(err.Error(), "radarr/config (on media-arr-prod, the application now on media-radarr-prod)") || strings.Contains(err.Error(), "sonarr") {
 		t.Fatalf("err = %v", err)
 	}
-	if err := o.refuseMovedVolumes(context.Background(), "prod", allocations, existing, true); err != nil || !strings.Contains(out.String(), "empty volumes") {
+	if err := o.refuseMovedVolumes(context.Background(), "prod", nil, allocations, existing, true); err != nil || !strings.Contains(out.String(), "empty volumes") {
 		t.Errorf("with --delete-data: %v, %q", err, out.String())
+	}
+	// Its Stack still on the old machine: refused. On the new one, an
+	// earlier apply moved it: the volumes left behind stop no later apply.
+	if err := o.refuseMovedVolumes(context.Background(), "prod", map[string]string{"radarr": "media-arr-prod"}, allocations, existing, false); err == nil {
+		t.Error("not moved yet: want a refusal")
+	}
+	if err := o.refuseMovedVolumes(context.Background(), "prod", map[string]string{"radarr": "media-radarr-prod"}, allocations, existing, false); err != nil {
+		t.Errorf("moved by an earlier apply: %v", err)
 	}
 	// Nothing moved: nothing refused.
 	o.Manifest.Services[1].LXC = "arr"
-	if err := o.refuseMovedVolumes(context.Background(), "prod", map[string]allocation.Entry{"media-arr-prod": {VMID: 9100}}, existing, false); err != nil {
+	if err := o.refuseMovedVolumes(context.Background(), "prod", nil, map[string]allocation.Entry{"media-arr-prod": {VMID: 9100}}, existing, false); err != nil {
 		t.Errorf("unmoved: %v", err)
 	}
 }

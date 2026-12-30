@@ -1106,16 +1106,37 @@ step group "an LXC group: two applications on one machine, each with its own Sta
   [ "$(komodo_stack_state urbex-telemetry-box-pair-prod)" = running ] || fail "the group machine should have one telemetry agent"
   python3 -c "import json,sys; d=json.load(open(sys.argv[1]))[\"entries\"]; assert \"box-pair-prod\" in d and \"box-web-prod\" not in d, list(d)" /work/gitops/state/allocations.json || fail "the ledger should hold the group machine, not its applications"
 
+  # who moves to the machine of solo and back: it runs on one machine at a
+  # time, and web, on the one it leaves, is left alone
+  # (urbforge/urbex-cli#250).
+  on() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.212 "$1"; }
+  on_solo() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.213 "$1"; }
+  web=$(on "docker inspect -f {{.State.StartedAt}} box-web-prod-app-1")
+  sed "/- name: who/,/- name: solo/s/lxc: pair/lxc: solo/; /- name: solo/a\\    lxc: solo" urbex.yaml >/tmp/moved.yaml
+  urbex plan prod --file /tmp/moved.yaml >/tmp/plan.log 2>&1 || { cat /tmp/plan.log; fail "plan with who moved failed"; }
+  grep -q "who moves from box-pair-prod to box-solo-prod" /tmp/plan.log || { cat /tmp/plan.log; fail "plan should say that who moves"; }
+  [ -n "$(on "docker ps -q --filter name=box-who-prod")" ] || fail "plan took who down"
+  urbex apply prod --file /tmp/moved.yaml >/tmp/apply.log 2>&1 || { cat /tmp/apply.log; fail "apply with who moved failed"; }
+  [ -z "$(on "docker ps -aq --filter name=box-who-prod")" ] || fail "who still has a container on the machine it left: $(on "docker ps -a")"
+  expect_http http://$NET.213:8081/ "Hostname" 5
+  expect_http http://$NET.213/ "Caddy" 5
+  [ "$(technitium_record who.box.urbex.urbex.test)" = "$NET.213" ] || fail "who should resolve to its new machine"
+  urbex apply prod >/tmp/apply.log 2>&1 || { cat /tmp/apply.log; fail "apply with who back failed"; }
+  [ -z "$(on_solo "docker ps -aq --filter name=box-who-prod")" ] || fail "who still has a container on the machine of solo: $(on_solo "docker ps -a")"
+  expect_http http://$NET.212:8081/ "Hostname" 5
+  [ "$(on "docker inspect -f {{.State.StartedAt}} box-web-prod-app-1")" = "$web" ] || fail "web was restarted by a move"
+  # The copy a move made with an older urbex left there: gone below.
+  on_solo "printf \"services:\\n  app:\\n    image: docker.io/library/caddy:2.10\\n\" | docker compose -p box-who-prod -f - up -d" >/dev/null 2>&1 || fail "starting an old copy of who failed"
+
   # who leaves urbex.yaml: plan names it, apply removes what it has and
   # leaves web, on the same machine, alone (urbforge/urbex-cli#248).
-  on() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.212 "$1"; }
-  web=$(on "docker inspect -f {{.State.StartedAt}} box-web-prod-app-1")
   sed "/- name: who/,/- name: solo/{/- name: solo/!d}" urbex.yaml >/tmp/box.yaml
   urbex plan prod --file /tmp/box.yaml >/tmp/plan.log 2>&1 || { cat /tmp/plan.log; fail "plan without who failed"; }
   grep -q "who is no longer in urbex.yaml: apply deletes its container and Komodo Stack box-who-prod" /tmp/plan.log || { cat /tmp/plan.log; fail "plan should name who and what goes with it"; }
   expect_http http://$NET.212:8081/ "Hostname" 5
   urbex apply prod --file /tmp/box.yaml >/tmp/apply.log 2>&1 || { cat /tmp/apply.log; fail "apply without who failed"; }
   [ -z "$(on "docker ps -aq --filter name=box-who-prod")" ] || fail "who still has a container: $(on "docker ps -a")"
+  [ -z "$(on_solo "docker ps -aq --filter name=box-who-prod")" ] || fail "the old copy of who is still there: $(on_solo "docker ps -a")"
   if komodo_names Stacks | grep -qw box-who-prod; then fail "who still has a Stack"; fi
   test ! -e /work/gitops/environments/prod/box/who || fail "who still has its folder in the gitops repo"
   [ -z "$(technitium_record who.box.urbex.urbex.test)" ] || fail "who still has its internal dns record"
@@ -1123,7 +1144,7 @@ step group "an LXC group: two applications on one machine, each with its own Sta
   expect_http http://$NET.212/ "Welcome to nginx" 5
   [ "$(technitium_record web.box.urbex.urbex.test)" = "$NET.212" ] || fail "web lost its internal dns record"
   urbex destroy prod >/tmp/destroy.log 2>&1 || { cat /tmp/destroy.log; fail "destroy of the grouped stack failed"; }
-  echo "ok: the group is one machine, its applications each a Stack and a name; one removed from urbex.yaml goes, the other stays up"'
+  echo "ok: the group is one machine, its applications each a Stack and a name; one that moves runs on one machine only, one removed from urbex.yaml goes, the other stays up"'
 
 prep_network() {
   forget_project site site-web-prod
