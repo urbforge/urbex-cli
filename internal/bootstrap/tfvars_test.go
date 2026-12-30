@@ -45,3 +45,18 @@ func TestWriteTFVars_DNSServers(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteTFVars_KomodoMemory(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &platform.Config{Resources: map[string]platform.ServiceResources{"komodo": {Memory: "4Gi"}}}
+	if err := writeTFVars(dir, cfg, nil, 24, 0); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "terraform.auto.tfvars.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"komodo_memory_mb": 4096`)) {
+		t.Errorf("no komodo_memory_mb in %s", data)
+	}
+}

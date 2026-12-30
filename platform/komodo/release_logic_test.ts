@@ -44,7 +44,7 @@ Deno.test("the failure names the build and shows the end of its log", () => {
   assert(got.includes("line 199") && !got.includes("line 100\n"), "only the end: " + got);
   assert(got.includes("Komodo > Builds > hello-api"), "where the whole log is");
   assert(!got.includes("out of memory"), "no memory hint for a plain failure");
-  assert(buildFailure("hello-api", "1234567890", [oom]).includes("ran out of memory"), "the memory hint");
+  assert(buildFailure("hello-api", "1234567890", [oom]).includes("raise resources.komodo.memory"), "the memory hint");
 });
 
 Deno.test("a very long line is cut, and no log at all still reports", () => {

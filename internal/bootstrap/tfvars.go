@@ -30,6 +30,7 @@ type tfVars struct {
 	// forwarders for the time before it runs.
 	TechnitiumDNSServers []string `json:"technitium_dns_servers"`
 	CloneVMID            int      `json:"clone_vm_id"`
+	KomodoMemoryMB       int      `json:"komodo_memory_mb"`
 }
 
 // writeTFVars renders terraform.auto.tfvars.json into the base Terraform
@@ -53,6 +54,7 @@ func writeTFVars(tfBaseDir string, cfg *platform.Config, serviceIPs map[string]s
 		TechnitiumDNSServers: cfg.TechnitiumNameservers(serviceIPs[Hostname("technitium")]),
 		BaseServiceIPs:       serviceIPs,
 		CloneVMID:            cloneVMID,
+		KomodoMemoryMB:       cfg.KomodoMemoryMB(),
 	}
 
 	data, err := json.MarshalIndent(vars, "", "  ")

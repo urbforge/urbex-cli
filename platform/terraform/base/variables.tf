@@ -83,3 +83,9 @@ variable "clone_vm_id" {
   default     = 0
   description = "VMID of urbex's prepared LXC template; 0 creates containers from template_file_id."
 }
+
+variable "komodo_memory_mb" {
+  type        = number
+  default     = 2048
+  description = "Memory of Komodo's LXC, which builds the projects' images (resources.komodo.memory in urbex.platform.yaml)."
+}
