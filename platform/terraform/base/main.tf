@@ -40,7 +40,7 @@ module "komodo" {
   clone_vm_id      = var.clone_vm_id
   ssh_public_key   = var.ssh_public_key
   cores            = 2
-  memory_mb        = 2048
+  memory_mb        = var.komodo_memory_mb
   disk_gb          = 10
   ip_address       = var.base_service_ips["urbex-komodo"]
   ip_prefix_length = var.ip_prefix_length

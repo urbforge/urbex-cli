@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/urbforge/urbex-cli/internal/sizeparse"
 )
 
 // DockerConfig is about the machines' Docker.
@@ -40,6 +42,10 @@ type Config struct {
 	// Docker is how the machines' Docker pulls images.
 	Docker DockerConfig `yaml:"docker,omitempty"`
 	Komodo KomodoConfig `yaml:"komodo,omitempty"`
+	// Resources are the sizes of the platform's LXCs, by service: only
+	// Komodo's memory for now (urbforge/urbex-cli#233; the others are
+	// urbforge/urbex-cli#64).
+	Resources map[string]ServiceResources `yaml:"resources,omitempty"`
 	// Observability is about the observability stack (Grafana).
 	Observability ObservabilityConfig `yaml:"observability,omitempty"`
 	// Backups are the platform's and the projects' backups (ADR-0036).
@@ -239,6 +245,53 @@ func (a AlertsConfig) Any() bool { return a.Telegram != nil || a.Discord || a.We
 // KomodoConfig is about Komodo, the platform's builder and deployer.
 type KomodoConfig struct {
 	BuildCache BuildCacheConfig `yaml:"buildCache,omitempty"`
+}
+
+// ServiceResources is the size of a platform service's LXC, in the
+// units of urbex.yaml's resources.
+type ServiceResources struct {
+	Memory string `yaml:"memory,omitempty"` // e.g. 4Gi
+	CPU    string `yaml:"cpu,omitempty"`    // not supported yet
+	Disk   string `yaml:"disk,omitempty"`   // not supported yet
+}
+
+// The memory of Komodo's LXC, in MiB: the default, and the least that
+// leaves room for Komodo and for a build (see the Ansible role komodo,
+// which gives the builds what is left).
+const (
+	DefaultKomodoMemoryMB = 2048
+	MinKomodoMemoryMB     = 1024
+)
+
+// KomodoMemoryMB is the memory of Komodo's LXC, in MiB.
+func (c *Config) KomodoMemoryMB() int {
+	mb, err := sizeparse.MB(c.Resources["komodo"].Memory)
+	if err != nil {
+		return DefaultKomodoMemoryMB // not set: validated
+	}
+	return mb
+}
+
+func (c *Config) validateResources() []string {
+	var errs []string
+	for _, name := range slices.Sorted(maps.Keys(c.Resources)) {
+		r := c.Resources[name]
+		if name != "komodo" || r.CPU != "" || r.Disk != "" {
+			errs = append(errs, "resources."+name+": only resources.komodo.memory can be set for now (urbforge/urbex-cli#64)")
+			continue
+		}
+		if r.Memory == "" {
+			continue
+		}
+		mb, err := sizeparse.MB(r.Memory)
+		switch {
+		case err != nil:
+			errs = append(errs, "resources.komodo.memory: "+r.Memory+" is not a size such as 4Gi or 3072Mi")
+		case mb < MinKomodoMemoryMB:
+			errs = append(errs, fmt.Sprintf("resources.komodo.memory: %s is too small for Komodo and its builds: 1Gi or more (2Gi is the default)", r.Memory))
+		}
+	}
+	return errs
 }
 
 // BuildCacheConfig bounds what builds leave on Komodo's disk
@@ -614,6 +667,7 @@ func (c *Config) Validate() []string {
 			errs = append(errs, "komodo.buildCache."+field+": "+v+" is not a duration of an hour or more, such as 24h")
 		}
 	}
+	errs = append(errs, c.validateResources()...)
 	errs = append(errs, c.validateBackups()...)
 
 	return errs

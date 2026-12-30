@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestLoadFile_Defaults(t *testing.T) {
@@ -439,5 +441,35 @@ func TestValidate_FilesBackups(t *testing.T) {
 	}
 	if got := errsFor("share:nas", Retention{Weekly: -2}); !strings.Contains(got, "backups.files.keep.weekly") {
 		t.Errorf("a negative count accepted: %q", got)
+	}
+}
+
+// resources.komodo.memory (urbforge/urbex-cli#233): the default, a size,
+// and what is refused.
+func TestResources_KomodoMemory(t *testing.T) {
+	for _, tc := range []struct {
+		yaml   string
+		want   int
+		errors string // in the resources' errors; "" for none
+	}{
+		{"", 2048, ""},
+		{"resources:\n  komodo:\n    memory: 4Gi\n", 4096, ""},
+		{"resources:\n  komodo:\n    memory: 1024Mi\n", 1024, ""},
+		{"resources:\n  komodo:\n    memory: 512Mi\n", 512, "too small"},
+		{"resources:\n  komodo:\n    memory: 4GB\n", 2048, "is not a size"},
+		{"resources:\n  komodo:\n    disk: 20Gi\n", 2048, "only resources.komodo.memory"},
+		{"resources:\n  gitea:\n    memory: 1Gi\n", 2048, "resources.gitea: only"},
+	} {
+		var cfg Config
+		if err := yaml.Unmarshal([]byte(tc.yaml), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.KomodoMemoryMB(); got != tc.want {
+			t.Errorf("%q: %d MiB, want %d", tc.yaml, got, tc.want)
+		}
+		errs := strings.Join(cfg.validateResources(), "; ")
+		if (errs == "") != (tc.errors == "") || !strings.Contains(errs, tc.errors) {
+			t.Errorf("%q: errors %q, want %q", tc.yaml, errs, tc.errors)
+		}
 	}
 }

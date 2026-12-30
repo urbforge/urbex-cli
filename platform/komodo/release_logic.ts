@@ -66,8 +66,9 @@ export function buildFailure(name: string, commit: string, logs: StageLog[]): st
   const lines = [`build of ${commit.slice(0, 7)} failed for ${name}`];
   if (outOfMemory(logs)) {
     lines.push(
-      "It ran out of memory: the builds share the memory of Komodo's LXC, less what Komodo needs. " +
-        "See 'Builds' memory' in Urbex's docs, docs/reference/platform-resources.md.",
+      "It ran out of memory: the builds share the memory of Komodo's LXC, less 768 MiB for Komodo. " +
+        "For more, raise resources.komodo.memory in urbex.platform.yaml (2Gi by default) and run 'urbex bootstrap'; " +
+        "or make the build need less: see 'A build ran out of memory' in Urbex's docs, docs/cookbook.md.",
     );
   }
   let end = failed ? text(failed).split("\n").slice(-LOG_LINES).join("\n") : "";

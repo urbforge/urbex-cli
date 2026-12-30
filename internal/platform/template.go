@@ -49,6 +49,10 @@ keycloak:
   baseUrl: https://auth.example.com
   platformRealm: platform
 
+# resources:
+#   komodo:
+#     memory: 2Gi # Komodo's LXC; image builds get it less 768 MiB
+
 # storage:
 #   shares: # folders of the Proxmox node that applications mount by name
 #     media:
