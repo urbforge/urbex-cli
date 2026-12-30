@@ -60,6 +60,11 @@ func (m *Manifest) service(name string) (Service, bool) {
 // interface.
 func (s Service) Interface() string { return s.Provides }
 
+// HealthcheckTCP is the healthcheck of a service that is ready once its
+// port answers: one that doesn't speak HTTP, or whose health path asks
+// for credentials.
+const HealthcheckTCP = "tcp"
+
 // linkErrors are what `uses` and the env references of the stack's
 // services get wrong: an application that isn't there, one that uses
 // itself, one used with no way to tell it is ready (neither an interface
@@ -79,8 +84,9 @@ func (m *Manifest) linkErrors() []string {
 					out = append(out, fmt.Sprintf("services %s: uses %s, which urbex.yaml does not declare", svc.Name, name))
 				case provider.Provides == "" && (provider.Healthcheck == "" || provider.Port == 0):
 					// The wait needs to tell when the provider can take
-					// calls: a port that answers doesn't say it.
-					out = append(out, fmt.Sprintf("services %s: uses %s, which has neither an interface nor a healthcheck: give %s a port and a healthcheck, so that %s starts once %s is ready", svc.Name, name, name, svc.Name, name))
+					// calls: a port that answers doesn't say it, unless
+					// the manifest declares that it does (tcp).
+					out = append(out, fmt.Sprintf("services %s: uses %s, which has neither an interface nor a healthcheck: give %s a port and a healthcheck (an HTTP path, or tcp if an open port means it is ready), so that %s starts once %s is ready", svc.Name, name, name, svc.Name, name))
 				}
 			}
 		}

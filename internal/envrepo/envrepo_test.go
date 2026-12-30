@@ -1,6 +1,8 @@
 package envrepo
 
 import (
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -420,6 +422,56 @@ func TestHealthProbe_RunsInSh(t *testing.T) {
 	}
 }
 
+// The tcp probe needs sh alone, tells a listening port from a closed one
+// and from one that is only connected to, on IPv4 and IPv6.
+func TestTCPProbe_RunsInShAlone(t *testing.T) {
+	if _, err := os.Stat("/proc/net/tcp"); err != nil {
+		t.Skip("no /proc/net/tcp")
+	}
+	probe := func(port int) (string, error) {
+		cmd := exec.Command("/bin/sh", "-c", TCPProbe(port))
+		cmd.Env = []string{"PATH=/nowhere"}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	for network, addr := range map[string]string{"tcp4": "127.0.0.1:0", "tcp6": "[::1]:0"} {
+		l, err := net.Listen(network, addr)
+		if err != nil {
+			t.Logf("no %s here: %v", network, err)
+			continue
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		if out, err := probe(port); err != nil {
+			t.Errorf("%s, listening: %v %s", network, err, out)
+		}
+		conn, err := net.Dial(network, l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := probe(conn.LocalAddr().(*net.TCPAddr).Port); err == nil {
+			t.Errorf("%s: a client's port passes: %s", network, out)
+		}
+		conn.Close()
+		l.Close()
+		if out, err := probe(port); err == nil || !strings.Contains(out, fmt.Sprintf("nothing listens on port %d", port)) {
+			t.Errorf("%s, closed: %v %s", network, err, out)
+		}
+	}
+}
+
+func TestCompose_TCPHealthcheck(t *testing.T) {
+	repo := Repo{Path: t.TempDir()}
+	svc := manifest.Service{Name: "broker", Image: "valkey/valkey", Version: "8", Port: 80, Healthcheck: manifest.HealthcheckTCP}
+	if err := repo.WriteService("staging", "my-app", svc, "img", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	compose := read(t, filepath.Join(repo.Path, "environments", "staging", "my-app", "broker", ComposeFile))
+	// Compose would replace $f and $local with nothing.
+	if !strings.Contains(compose, "case $$local/$$state in *:0050/0A)") || strings.Contains(compose, "wget") {
+		t.Errorf("compose:\n%s", compose)
+	}
+}
+
 // A device file of the machine is passed to the container as it is.
 func TestCompose_Devices(t *testing.T) {
 	repo := Repo{Path: t.TempDir()}
@@ -462,6 +514,7 @@ func linked() (manifest.Service, *Links) {
 			{Name: "db", Interface: manifest.InterfacePostgres, Host: "db.staging.my-app.lab", Port: 5432},
 			{Name: "ml", Host: "ml.staging.my-app.lab", Port: 3003, Healthcheck: "/healthz"},
 			{Name: "auth", Host: "auth.staging.my-app.lab", Port: 9000, Healthcheck: "/ready"},
+			{Name: "broker", Host: "broker.staging.my-app.lab", Port: 6379, Healthcheck: manifest.HealthcheckTCP},
 		},
 		WaitSeconds: 180,
 	}
@@ -483,6 +536,7 @@ func TestWriteService_LinkedServiceWaitsInItsOwnStack(t *testing.T) {
 		`name=db host=db.staging.my-app.lab; probe() { pg_isready -q -t 2 -h "$$1" -p 5432; }; wait_for || exit 1`,
 		`name=ml host=ml.staging.my-app.lab; probe() { wget -q -O /dev/null -T 2 --header "Host: ml.staging.my-app.lab:3003" "http://$$1:3003/healthz"; }; wait_for || exit 1`,
 		`name=auth host=auth.staging.my-app.lab; probe() { wget -q -O /dev/null -T 2 --header "Host: auth.staging.my-app.lab:9000" "http://$$1:9000/ready"; }; wait_for || exit 1`,
+		`name=broker host=broker.staging.my-app.lab; probe() { nc -z -w 2 "$$1" 6379; }; wait_for || exit 1`,
 		// How it decides is TestWait_*; a provider that doesn't answer
 		// is probed less and less often, with jitter.
 		"sleep $$((delay + $${RANDOM:-0} % (delay + 1)))",

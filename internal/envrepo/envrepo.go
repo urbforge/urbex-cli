@@ -410,7 +410,11 @@ func renderCompose(env, project string, svc manifest.Service, image string, link
 	}
 	if svc.Healthcheck != "" && svc.Port != 0 {
 		b.WriteString("    healthcheck:\n")
-		fmt.Fprintf(&b, "      test: [\"CMD-SHELL\", %q]\n", HealthProbe(fmt.Sprintf("http://localhost:%d%s", svc.Port, svc.Healthcheck)))
+		probe := HealthProbe(fmt.Sprintf("http://localhost:%d%s", svc.Port, svc.Healthcheck))
+		if svc.Healthcheck == manifest.HealthcheckTCP {
+			probe = strings.ReplaceAll(TCPProbe(svc.Port), "$", "$$")
+		}
+		fmt.Fprintf(&b, "      test: [\"CMD-SHELL\", %q]\n", probe)
 		b.WriteString("      interval: 30s\n")
 		b.WriteString("      timeout: 5s\n")
 		b.WriteString("      retries: 3\n")
@@ -553,6 +557,17 @@ func HealthProbe(url string) string {
 	return "if command -v wget >/dev/null 2>&1; then wget -q -O /dev/null " + u +
 		"; elif command -v curl >/dev/null 2>&1; then curl -fsS -o /dev/null " + u +
 		"; else echo 'urbex healthcheck: the image has neither wget nor curl' >&2; exit 1; fi"
+}
+
+// TCPProbe is the shell command of a tcp healthcheck: whether something
+// listens on port, from the kernel's table of sockets (state 0A), IPv4's
+// or IPv6's. It needs a shell and no other program, so it works in
+// images with neither wget, curl nor nc, and it opens no connection that
+// the application would log.
+func TCPProbe(port int) string {
+	return "for f in /proc/net/tcp /proc/net/tcp6; do [ -r $f ] || continue; " +
+		fmt.Sprintf("while read -r _ local _ state _; do case $local/$state in *:%04X/0A) exit 0;; esac; done < $f; done; ", port) +
+		fmt.Sprintf("echo 'urbex healthcheck: nothing listens on port %d' >&2; exit 1", port)
 }
 
 // shellQuote is s as one word for sh, in single quotes.
@@ -711,13 +726,14 @@ type Links struct {
 // Wait is an application another one uses, as the wait probes it: for
 // a postgres provider, that it takes connections; for any other, its
 // healthcheck, which the manifest requires of it (a port answers before
-// the application can take calls).
+// the application can take calls, unless the manifest says tcp).
 type Wait struct {
 	Name      string
 	Interface string
 	Host      string
 	Port      int
-	// Healthcheck is the provider's HTTP healthcheck path, "" for none.
+	// Healthcheck is the provider's: an HTTP path or
+	// manifest.HealthcheckTCP, "" for none.
 	Healthcheck string
 	// User and Database are, for a postgres provider, the application's
 	// role and the database: its wait logs in with them, and the
@@ -807,6 +823,13 @@ func writeWait(b *strings.Builder, l *Links) {
 		}
 		if w.Interface == manifest.InterfacePostgres {
 			fmt.Fprintf(b, "        name=%s host=%s; probe() { pg_isready -q -t 2 -h \"$$1\" -p %d; }; wait_for || exit 1\n", w.Name, w.Host, w.Port)
+			continue
+		}
+		if w.Healthcheck == manifest.HealthcheckTCP {
+			// The wait has a network of its own, so a port nothing
+			// listens on is refused here, although Docker's proxy would
+			// accept the connection on the provider's machine itself.
+			fmt.Fprintf(b, "        name=%s host=%s; probe() { nc -z -w 2 \"$$1\" %d; }; wait_for || exit 1\n", w.Name, w.Host, w.Port)
 			continue
 		}
 		// To the address, as the provider's name; a GET, as HealthProbe's.

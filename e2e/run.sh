@@ -873,11 +873,11 @@ step linked "linked applications: each starts once what it uses is ready, with w
 
   # The healthchecks reach Prometheus, for dashboards and alerts.
   for _ in $(seq 1 12); do
-    healthy=$(prom_series "container_health_state{kind=\"app\", project=\"shop\", service=~\"db|api\", env=\"prod\"} == 1")
-    [ "$healthy" = 2 ] && break
+    healthy=$(prom_series "container_health_state{kind=\"app\", project=\"shop\", service=~\"db|api|web\", env=\"prod\"} == 1")
+    [ "$healthy" = 3 ] && break
     sleep 5
   done
-  [ "$healthy" = 2 ] || fail "db and api should be healthy in Prometheus, $healthy are"
+  [ "$healthy" = 3 ] || fail "db, api and web (tcp) should be healthy in Prometheus, $healthy are"
   echo "ok: db, then api, then web, each once what it uses was ready, with no restart; a provider without a healthcheck is refused"'
 
 step reconciler "the reconciler: a change waits for what it needs, a late provider is handled" '

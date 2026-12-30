@@ -137,7 +137,7 @@ runner and fails the test on the first assertion that doesn't hold:
     GitOps repo. The waits are the `ready_within` along the chain, plus
     the 20 s each provider must answer without a failure; an
     api without a healthcheck is refused, and the healthchecks reach
-    Prometheus (`container_health_state`).
+    Prometheus (`container_health_state`), web's `tcp` one too.
 17. The reconciler (Komodo Action `urbex-reconcile`), on `shop`:
     `urbex status` shows it ran lately; a change to api pushed while db
     is down leaves the running api alone (the preflight of

@@ -631,15 +631,29 @@ type GraphStack struct {
 	Wait        int      `json:"wait"`
 }
 
-// Graph returns the target's graph of links.
+// Graph returns the target's graph of links: the applications that use
+// others, and all those they use. The reconciler watches only what is in
+// it, so one left out would never be ready for what uses it.
 func (t Target) Graph() Graph {
 	g := Graph{Project: t.Project, Env: t.Env, Stacks: map[string]GraphStack{}}
+	used := map[string]bool{}
 	for _, svc := range t.Services {
-		l, ok := t.Links[svc.Name]
-		if !ok {
+		if t.Links[svc.Name] == nil {
 			continue
 		}
-		s := GraphStack{Uses: []string{}, ReadyWithin: svc.ReadySeconds(), Wait: l.WaitSeconds}
+		for _, name := range svc.Uses {
+			used[name] = true
+		}
+	}
+	for _, svc := range t.Services {
+		l := t.Links[svc.Name]
+		if l == nil && !used[svc.Name] {
+			continue
+		}
+		s := GraphStack{Uses: []string{}, ReadyWithin: svc.ReadySeconds()}
+		if l != nil {
+			s.Wait = l.WaitSeconds
+		}
 		for _, used := range svc.Uses {
 			s.Uses = append(s.Uses, ResourceName(t.Project, used, t.Env))
 		}
