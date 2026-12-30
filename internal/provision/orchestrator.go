@@ -903,9 +903,6 @@ func (o *Orchestrator) applied(opts Options) (map[string]allocation.Entry, envre
 	if !ValidEnvs[opts.Env] {
 		return nil, repo, fmt.Errorf("invalid environment %q: must be one of staging, prod", opts.Env)
 	}
-	if len(o.Manifest.Services) == 0 {
-		return nil, repo, fmt.Errorf("urbex.yaml declares no services - nothing to deploy")
-	}
 	if err := o.checkManifest(opts.Env); err != nil {
 		return nil, repo, err
 	}
@@ -1027,8 +1024,8 @@ func (o *Orchestrator) checkManifest(env string) error {
 	if !o.Manifest.HasEnvironment(env) {
 		return fmt.Errorf("%s has no %s environment (environments: %v in urbex.yaml)", o.Manifest.Project, env, o.Manifest.EnvironmentList())
 	}
-	if unsupported := o.Manifest.Unsupported(); len(unsupported) > 0 {
-		return fmt.Errorf("urbex.yaml: %s", strings.Join(unsupported, "; "))
+	if errs := ManifestErrors(o.Manifest); len(errs) > 0 {
+		return fmt.Errorf("urbex.yaml: %s", strings.Join(errs, "; "))
 	}
 	return nil
 }
@@ -1351,12 +1348,6 @@ func (o *Orchestrator) prepare(ctx context.Context, opts Options) (string, error
 	}
 	if errs := o.Config.Validate(); len(errs) > 0 {
 		return "", fmt.Errorf("invalid platform config: %v", errs)
-	}
-	if platform.ReservedLabel(o.Manifest.Project) {
-		return "", fmt.Errorf("project name %q is taken by a platform service's internal DNS name (%s.%s): rename the project", o.Manifest.Project, o.Manifest.Project, o.Config.InternalZone())
-	}
-	if len(o.Manifest.Services) == 0 {
-		return "", fmt.Errorf("urbex.yaml declares no services - nothing to provision (frontend deploys, e.g. Cloudflare Pages/Firebase, are not handled by urbex plan/apply)")
 	}
 	if err := o.checkManifest(opts.Env); err != nil {
 		return "", err

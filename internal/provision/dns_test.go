@@ -88,7 +88,7 @@ func TestApply_RefusesAProjectNamedLikeAPlatformService(t *testing.T) {
 	o, _ := technitiumOrchestrator(t)
 	o.Manifest.Project = "git"
 	err := o.Apply(context.Background(), Options{Env: "staging", GitOpsRepoPath: t.TempDir()})
-	if err == nil || !strings.Contains(err.Error(), "git.urbex.cubotto.net") {
+	if err == nil || !strings.Contains(err.Error(), `"git" is taken by a platform service`) {
 		t.Fatalf("Apply of a project named git = %v, want an error naming the clash", err)
 	}
 }

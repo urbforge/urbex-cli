@@ -28,6 +28,7 @@ See https://github.com/urbforge/urbex for architecture and design decisions.`,
 	root.SetVersionTemplate("{{.Version}}\n")
 
 	root.AddCommand(newInitCmd())
+	root.AddCommand(newValidateCmd())
 	root.AddCommand(newBootstrapCmd())
 	root.AddCommand(newPlanCmd())
 	root.AddCommand(newApplyCmd())
