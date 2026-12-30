@@ -15,18 +15,14 @@ import (
 	"time"
 )
 
-// Procedure turns a Komodo Procedure's webhook and schedule on or off.
-type Procedure interface {
-	SetProcedureTriggers(ctx context.Context, name string, enabled bool) error
+// Triggers turns the webhook and the schedule that run the deploys on or
+// off, and reports a run in progress, which Pause waits for.
+type Triggers interface {
+	SetTriggers(ctx context.Context, enabled bool) error
+	Running(ctx context.Context) (bool, error)
 }
 
-// stater reports a run in progress; Pause waits for it when the
-// Procedure has it.
-type stater interface {
-	ProcedureState(ctx context.Context, name string) (exists, running bool, err error)
-}
-
-// Options says which Procedure Pause holds, and what resume does.
+// Options says what Pause calls the Procedure it holds, and what resume does.
 type Options struct {
 	// Name is the Procedure's.
 	Name string
@@ -54,20 +50,18 @@ type Options struct {
 // deferred resume, so Pause turns the Procedure back on first, then lets
 // the signal end urbex as it would have. Two commands paused at once
 // share one switch: the first to resume turns it back on for both.
-func Pause(ctx context.Context, p Procedure, o Options) (resume func(), err error) {
-	if err := p.SetProcedureTriggers(ctx, o.Name, false); err != nil {
+func Pause(ctx context.Context, p Triggers, o Options) (resume func(), err error) {
+	if err := p.SetTriggers(ctx, false); err != nil {
 		return nil, fmt.Errorf("pausing the %s Procedure while urbex deploys: %w", o.Name, err)
 	}
-	if s, ok := p.(stater); ok {
-		waitRun(ctx, s, o)
-	}
+	waitRun(ctx, p, o)
 	// Turned back on once: by resume, or first if urbex is interrupted.
 	var once sync.Once
 	turnOn := func(reconcile bool) {
 		once.Do(func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
-			if err := p.SetProcedureTriggers(ctx, o.Name, true); err != nil {
+			if err := p.SetTriggers(ctx, true); err != nil {
 				fmt.Fprintf(o.Out, "Warning: the %s Procedure's webhook and schedule are still off (%v): pushes to the GitOps repo aren't deployed until 'urbex bootstrap' turns them back on.\n", o.Name, err)
 				return
 			}
@@ -110,7 +104,7 @@ func Pause(ctx context.Context, p Procedure, o Options) (resume func(), err erro
 // waitRun waits for a run of the Procedure in progress to end. It is best
 // effort: a state it can't read, or a run longer than o.Wait, lets the
 // command go on, and its own deploys wait for a busy Stack as before.
-func waitRun(ctx context.Context, s stater, o Options) {
+func waitRun(ctx context.Context, s Triggers, o Options) {
 	poll, wait := o.Poll, o.Wait
 	if poll <= 0 {
 		poll = 5 * time.Second
@@ -121,7 +115,7 @@ func waitRun(ctx context.Context, s stater, o Options) {
 	deadline := time.Now().Add(wait)
 	said := false
 	for {
-		_, running, err := s.ProcedureState(ctx, o.Name)
+		running, err := s.Running(ctx)
 		if err != nil || !running {
 			if said && err == nil {
 				fmt.Fprintf(o.Out, "The %s Procedure's run has ended.\n", o.Name)

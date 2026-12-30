@@ -567,6 +567,55 @@ func TestProcedureState(t *testing.T) {
 	}
 }
 
+// urbforge/urbex-cli#213: the same for an Action, which Komodo refuses to
+// change while it runs.
+func TestActionTriggersAndState(t *testing.T) {
+	refusals := 2
+	var got, started map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/write/UpdateAction":
+			if refusals > 0 {
+				refusals--
+				http.Error(w, `{"error":"Resource is busy"}`, http.StatusInternalServerError)
+				return
+			}
+			json.NewDecoder(r.Body).Decode(&got)
+			w.Write([]byte(`{}`))
+		case "/read/GetAction":
+			w.Write([]byte(`{"name":"urbex-deploy","config":{"webhook_enabled":true,"schedule_enabled":false}}`))
+		case "/read/ListActions":
+			w.Write([]byte(`[{"name":"urbex-deploy"}]`))
+		case "/read/GetActionActionState":
+			w.Write([]byte(`{"running":3}`))
+		case "/execute/RunAction":
+			json.NewDecoder(r.Body).Decode(&started)
+			w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	c, ctx := New(server.URL, "k", "s"), context.Background()
+	c.pollInterval = time.Millisecond
+	if err := c.SetActionTriggers(ctx, "urbex-deploy", false); err != nil {
+		t.Fatalf("SetActionTriggers: %v", err)
+	}
+	cfg, _ := got["config"].(map[string]any)
+	if got["id"] != "urbex-deploy" || len(cfg) != 2 || cfg["webhook_enabled"] != false || cfg["schedule_enabled"] != false {
+		t.Errorf("sent %v, want only the two switches, false", got)
+	}
+	if webhook, schedule, err := c.ActionTriggers(ctx, "urbex-deploy"); err != nil || !webhook || schedule {
+		t.Errorf("ActionTriggers = %v, %v, %v", webhook, schedule, err)
+	}
+	if exists, running, err := c.ActionState(ctx, "urbex-deploy"); err != nil || !exists || !running {
+		t.Errorf("ActionState = %v, %v, %v", exists, running, err)
+	}
+	if err := c.StartAction(ctx, "urbex-deploy"); err != nil || started["action"] != "urbex-deploy" {
+		t.Errorf("StartAction: %v, sent %v", err, started)
+	}
+}
+
 // A server whose new key was just accepted reconnects: Komodo may read
 // it Ok, then unreachable, then Ok. WaitServers returns only once it was
 // Ok in two polls in a row (urbforge/urbex-cli#197).

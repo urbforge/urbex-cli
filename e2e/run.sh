@@ -577,6 +577,26 @@ step unrelated "the unrelated commit did not restart staging either" '
   [ -n "$before" ] && [ "$before" = "$after" ] || fail "staging was restarted ($before -> $after)"
   echo "ok: staging untouched since $before"'
 
+step pushes "pushes in a row, and secrets set in a row: the last values run, no run of the Procedure fails" '
+  cd /work/gitops
+  git pull -q "$(gitops_remote)" main 2>/dev/null
+  for i in 1 2 3 4; do
+    sed -i "s/^GREETING_ENV=.*/GREETING_ENV=burst-$i/" environments/staging/hello/api/config.env
+    git commit -qam "Burst $i" && git push -q "$(gitops_remote)" HEAD:main 2>/dev/null
+    sleep 1
+  done
+  expect_http http://$NET.210:8080/ "hello v4 from urbex (burst-4)" 90
+  cd /work/app
+  for i in 1 2 3; do echo "value-$i" | urbex secret set staging api E2E_BURST >/dev/null || fail "secret set $i failed"; done
+  for _ in $(seq 1 45); do
+    got=$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.210 "docker exec hello-api-staging-app-1 printenv E2E_BURST" || true)
+    [ "$got" = value-3 ] && break; sleep 2
+  done
+  [ "$got" = value-3 ] || fail "the container has E2E_BURST=$got, want value-3"
+  failed=$(komodo_api read/ListUpdates "{\"query\":{\"operation\":\"RunProcedure\",\"success\":false}}" | python3 -c "import sys,json;print(len(json.load(sys.stdin)[\"updates\"]))")
+  [ "$failed" = 0 ] || fail "$failed runs of a Procedure failed since bootstrap (urbforge/urbex-cli#213)"
+  echo "ok: the last values run, no failed run"'
+
 step pin "pin staging to a release: main no longer moves it; --follow-main resumes" '
   urbex deploy staging --version 0.1.0 | tee /tmp/pin.log
   grep -q "no longer follows main" /tmp/pin.log || fail "deploy should say staging stopped following main"

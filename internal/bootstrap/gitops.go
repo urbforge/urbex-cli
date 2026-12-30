@@ -8,6 +8,11 @@ import (
 	"github.com/urbforge/urbex-cli/internal/gitopspause"
 )
 
+// GitOpsDeployer is what deploys the GitOps repo in Komodo k.
+func GitOpsDeployer(k gitopspause.Komodo) gitopspause.Deployer {
+	return gitopspause.Deployer{Komodo: k, Action: DeployAction, Procedure: GitOpsProcedure}
+}
+
 // holdGitOps keeps the GitOps Procedure from running on its own while
 // bootstrap runs (urbforge/urbex-cli#211), as apply does
 // (urbforge/urbex-cli#201). Bootstrap restarts the platform's LXCs and
@@ -30,7 +35,7 @@ func (o *Orchestrator) holdGitOps(ctx context.Context, clients Clients, komodoUR
 		Poll: gitopsPoll,
 		Reconcile: func(ctx context.Context) error {
 			if k := h.komodo(); k != nil {
-				return k.RunProcedure(ctx, GitOpsProcedure)
+				return GitOpsDeployer(k).Run(ctx)
 			}
 			return nil
 		},
@@ -63,13 +68,13 @@ func (h *gitopsHold) komodo() KomodoAPI {
 	return h.clients.Komodo(h.url, c.KomodoAPIKey, c.KomodoAPISecret)
 }
 
-func (h *gitopsHold) SetProcedureTriggers(ctx context.Context, name string, enabled bool) error {
+func (h *gitopsHold) SetTriggers(ctx context.Context, enabled bool) error {
 	k := h.komodo()
 	if enabled {
 		if k == nil || (!h.paused && !h.o.gitopsEnsured) {
 			return nil // nothing was turned off, nor created off
 		}
-		return k.SetProcedureTriggers(ctx, name, true)
+		return GitOpsDeployer(k).SetTriggers(ctx, true)
 	}
 	if k == nil || h.o.restore != nil {
 		// A new platform, or one rebuilt from its backups: no Komodo runs
@@ -77,29 +82,29 @@ func (h *gitopsHold) SetProcedureTriggers(ctx context.Context, name string, enab
 		return nil
 	}
 	warn := func(err error) error {
-		fmt.Fprintf(h.o.Out, "Warning: the %s Procedure isn't paused (%v): it may deploy a Stack while bootstrap does. If bootstrap stops on 'Stack busy', run it again.\n", name, err)
+		fmt.Fprintf(h.o.Out, "Warning: the %s Procedure isn't paused (%v): it may deploy a Stack while bootstrap does. If bootstrap stops on 'Stack busy', run it again.\n", GitOpsProcedure, err)
 		return nil
 	}
 	if err := k.WaitReady(ctx, gitopsReady); err != nil {
 		return warn(err)
 	}
-	exists, _, err := k.ProcedureState(ctx, name)
+	exists, err := GitOpsDeployer(k).Exists(ctx)
 	if err != nil {
 		return warn(err)
 	}
 	if !exists {
 		return nil
 	}
-	if err := k.SetProcedureTriggers(ctx, name, false); err != nil {
+	if err := GitOpsDeployer(k).SetTriggers(ctx, false); err != nil {
 		return warn(err)
 	}
 	h.paused = true
 	return nil
 }
 
-func (h *gitopsHold) ProcedureState(ctx context.Context, name string) (exists, running bool, err error) {
+func (h *gitopsHold) Running(ctx context.Context) (bool, error) {
 	if !h.paused {
-		return false, false, nil
+		return false, nil
 	}
-	return h.komodo().ProcedureState(ctx, name)
+	return GitOpsDeployer(h.komodo()).Running(ctx)
 }

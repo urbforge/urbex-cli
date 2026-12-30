@@ -22,7 +22,7 @@ const GITEA_USER = "[[URBEX_GITEA_USER]]";
 const GITEA_TOKEN = "[[URBEX_GITEA_TOKEN]]";
 const ORG = "[[URBEX_ORG]]";
 const GITOPS_REPO = `${ORG}/gitops`;
-const GITOPS_PROCEDURE = "urbex-gitops";
+const DEPLOY_ACTION = "urbex-deploy";
 const TRUNK = "main";
 
 const ref: string = ARGS.WEBHOOK_BRANCH ?? "";
@@ -229,7 +229,7 @@ async function setFollowers(tags: Record<string, string>) {
   // at the repo in the last few seconds and still has it cached. Make
   // sure, once that window has passed.
   await sleep(6000);
-  await komodo.execute("RunProcedure", { procedure: GITOPS_PROCEDURE });
+  await komodo.execute("RunAction", { action: DEPLOY_ACTION, args: {} });
 }
 
 // --- main ------------------------------------------------------------

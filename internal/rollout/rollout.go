@@ -88,8 +88,7 @@ type Komodo interface {
 	DeployStack(ctx context.Context, name string) (*komodo.Update, error)
 	Shell(stack, service, name string) *komodo.StackShell
 	ExplainFailure(ctx context.Context, u *komodo.Update) string
-	RunProcedure(ctx context.Context, name string) error
-	SetProcedureTriggers(ctx context.Context, name string, enabled bool) error
+	gitopspause.Komodo
 	RunAction(ctx context.Context, name string, args map[string]any) (*komodo.Update, error)
 	DestroyStack(ctx context.Context, name string) error
 	DeleteResource(ctx context.Context, kind, name string) error
@@ -816,7 +815,7 @@ func (r *Rollout) Reconcile(ctx context.Context) error {
 		return ctx.Err()
 	case <-time.After(r.cacheWindow()):
 	}
-	return r.Komodo.RunProcedure(ctx, bootstrap.GitOpsProcedure)
+	return bootstrap.GitOpsDeployer(r.Komodo).Run(ctx)
 }
 
 // PauseGitOps stops the GitOps Procedure from running on its own - on
@@ -832,7 +831,7 @@ func (r *Rollout) Reconcile(ctx context.Context) error {
 // the command deployed are unchanged by then, and stay as they are. See
 // gitopspause.Pause.
 func (r *Rollout) PauseGitOps(ctx context.Context) (resume func(), err error) {
-	return gitopspause.Pause(ctx, r.Komodo, gitopspause.Options{
+	return gitopspause.Pause(ctx, bootstrap.GitOpsDeployer(r.Komodo), gitopspause.Options{
 		Name:      bootstrap.GitOpsProcedure,
 		Out:       r.Out,
 		Reconcile: r.Reconcile,
@@ -863,7 +862,7 @@ func (r *Rollout) WaitDeployed(ctx context.Context, t Target, repo envrepo.Repo)
 		}
 		if time.Now().After(nudge) {
 			// Best effort: a failure here shows up as not converging.
-			_ = r.Komodo.RunProcedure(ctx, bootstrap.GitOpsProcedure)
+			_ = bootstrap.GitOpsDeployer(r.Komodo).Run(ctx)
 			nudge = time.Now().Add(2 * r.nudgeAfter())
 		}
 		if time.Now().After(deadline) {

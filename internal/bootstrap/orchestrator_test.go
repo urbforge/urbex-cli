@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -92,10 +94,10 @@ type fakePlatform struct {
 	actions              map[string]komodo.ActionConfig
 	variables            map[string]string
 	procedures           map[string]komodo.ProcedureConfig
-	ensuredTriggers      []bool   // the GitOps Procedure's webhook as EnsureProcedure set it
-	triggers             []bool   // SetProcedureTriggers' calls
-	procRunning          int      // ProcedureState reports a run in progress this many times
-	procRuns             int      // RunProcedure's calls
+	ensuredTriggers      []bool   // the deploy Action's webhook as EnsureAction set it
+	triggers             []bool   // SetActionTriggers' and SetProcedureTriggers' calls
+	procRunning          int      // ActionState and ProcedureState report a run in progress this many times
+	procRuns             int      // the deploy Action's and the Procedure's runs
 	komodoDown           bool     // the first WaitReady fails: Komodo down when bootstrap starts
 	deleted              []string // "Kind name" of the resources and variables deleted
 	technitiumZones      []string
@@ -221,6 +223,34 @@ func (k *fakeKomodo) EnsureAction(ctx context.Context, name string, cfg komodo.A
 		k.f.actions = map[string]komodo.ActionConfig{}
 	}
 	k.f.actions[name] = cfg
+	if name == DeployAction {
+		k.f.ensuredTriggers = append(k.f.ensuredTriggers, cfg.WebhookEnabled)
+	}
+	return nil
+}
+func (k *fakeKomodo) SetActionTriggers(ctx context.Context, name string, enabled bool) error {
+	cfg, ok := k.f.actions[name]
+	if !ok {
+		return errors.New("no action " + name)
+	}
+	cfg.WebhookEnabled, cfg.ScheduleEnabled = enabled, enabled
+	k.f.actions[name] = cfg
+	k.f.triggers = append(k.f.triggers, enabled)
+	return nil
+}
+func (k *fakeKomodo) ActionState(ctx context.Context, name string) (bool, bool, error) {
+	_, ok := k.f.actions[name]
+	if ok && k.f.procRunning > 0 {
+		k.f.procRunning--
+		return true, true, nil
+	}
+	return ok, false, nil
+}
+func (k *fakeKomodo) StartAction(ctx context.Context, name string) error {
+	if name != DeployAction {
+		return errors.New("unexpected action " + name)
+	}
+	k.f.procRuns++
 	return nil
 }
 func (k *fakeKomodo) EnsureProcedure(ctx context.Context, name string, cfg komodo.ProcedureConfig) error {
@@ -228,9 +258,6 @@ func (k *fakeKomodo) EnsureProcedure(ctx context.Context, name string, cfg komod
 		k.f.procedures = map[string]komodo.ProcedureConfig{}
 	}
 	k.f.procedures[name] = cfg
-	if name == GitOpsProcedure {
-		k.f.ensuredTriggers = append(k.f.ensuredTriggers, cfg.WebhookEnabled)
-	}
 	return nil
 }
 func (k *fakeKomodo) SetProcedureTriggers(ctx context.Context, name string, enabled bool) error {
@@ -548,21 +575,28 @@ func TestRun_SetsUpGiteaAndKomodoAndPushesGitOpsRepo(t *testing.T) {
 		t.Errorf("unexpected komodo variables for the release action: %v", fp.variables)
 	}
 	proc := fp.procedures["urbex-gitops"]
-	if !proc.WebhookEnabled || !proc.ScheduleEnabled || proc.Schedule == "" || len(proc.Stages) != 1 {
-		t.Fatalf("unexpected gitops procedure %+v", proc)
+	if proc.WebhookEnabled || proc.ScheduleEnabled || len(proc.Stages) != 1 {
+		t.Fatalf("unexpected gitops procedure %+v: only the deploy Action runs it", proc)
+	}
+	deploy := fp.actions["urbex-deploy"]
+	if !deploy.WebhookEnabled || !deploy.ScheduleEnabled || deploy.Schedule == "" || !strings.Contains(deploy.FileContents, `const PROCEDURE = "urbex-gitops"`) {
+		t.Errorf("unexpected deploy action %+v", deploy)
+	}
+	if v, ok := fp.variables[DeployLatestVariable]; !ok || v != "" || !strings.Contains(deploy.FileContents, `"`+DeployLatestVariable+`"`) {
+		t.Errorf("the deploy action needs the variable %s, got %q, %v", DeployLatestVariable, v, ok)
 	}
 	exec := proc.Stages[0].Executions[0].Execution
 	if exec.Type != "BatchDeployStackIfChanged" || exec.Params["pattern"] != GitOpsStacksPattern {
 		t.Errorf("expected the procedure to redeploy changed stacks, got %+v", exec)
 	}
-	const hook = "urbex/gitops -> http://komodo.urbex.example.com:9120/listener/github/procedure/urbex-gitops/main (main)"
+	const hook = "urbex/gitops -> http://komodo.urbex.example.com:9120/listener/github/action/urbex-deploy/main (main)"
 	if len(fp.hooks) != 1 || fp.hooks[0] != hook {
 		t.Errorf("unexpected webhooks %v", fp.hooks)
 	}
-	// The webhook an older urbex set up to Komodo's address goes.
-	const lanHook = "urbex/gitops -> http://192.168.1.201:9120/listener/github/procedure/urbex-gitops/main"
-	if len(fp.deletedHooks) != 1 || fp.deletedHooks[0] != lanHook {
-		t.Errorf("expected the LAN webhook removed, got %v", fp.deletedHooks)
+	// The webhooks an older urbex set up, to the Procedure, go.
+	const oldHook = "urbex/gitops -> http://%s:9120/listener/github/procedure/urbex-gitops/main"
+	if want := []string{fmt.Sprintf(oldHook, "komodo.urbex.example.com"), fmt.Sprintf(oldHook, "192.168.1.201")}; !reflect.DeepEqual(fp.deletedHooks, want) {
+		t.Errorf("removed webhooks %v, want %v", fp.deletedHooks, want)
 	}
 	sopsConfig, err := os.ReadFile(filepath.Join(dir, ".sops.yaml"))
 	if err != nil || !strings.Contains(string(sopsConfig), "age: age1") {
