@@ -123,6 +123,9 @@ type Orchestrator struct {
 	// 0 when no application runs in a VM (see vmTemplateVMID).
 	cloneVMID   int
 	vmCloneVMID int
+	// kept are the machines whose disk stays larger than urbex.yaml asks
+	// (see keptDisks).
+	kept []keptDisk
 	// buildVMTemplate lets prepare build the VM template when an
 	// application needs it and it is missing or outdated: apply does,
 	// plan doesn't.
@@ -193,6 +196,7 @@ func (o *Orchestrator) Plan(ctx context.Context, opts Options) error {
 	if err := o.Runner.Run(ctx, runner.Command{Dir: tfDir, Name: "terraform", Args: []string{"plan"}, Env: env}); err != nil {
 		return fmt.Errorf("terraform plan: %w", err)
 	}
+	o.printKeptDisks()
 	changes, err := o.envChanges(opts.Env, envrepo.Repo{Path: opts.GitOpsRepoPath})
 	if err != nil {
 		return err
@@ -254,6 +258,7 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 	if err := runner.TerraformChange(ctx, o.Runner, o.Out, tfDir, "apply", env); err != nil {
 		return err
 	}
+	o.printKeptDisks()
 	after, err := stateHostnames(tfDir)
 	if err != nil {
 		return fmt.Errorf("reading terraform state: %w", err)
@@ -1228,7 +1233,7 @@ func (o *Orchestrator) Destroy(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if err := writeTFVars(tfDir, o.Config, o.Manifest.Project, opts.Env, toDestroy, allocations, prefixLen, nameservers, 0, 0); err != nil {
+	if err := writeTFVars(tfDir, o.Config, o.Manifest.Project, opts.Env, toDestroy, allocations, prefixLen, nameservers, 0, 0, nil); err != nil {
 		return fmt.Errorf("writing terraform vars: %w", err)
 	}
 
@@ -1399,7 +1404,10 @@ func (o *Orchestrator) prepare(ctx context.Context, opts Options) (string, error
 	if o.vmCloneVMID, err = o.vmTemplateVMID(ctx, opts); err != nil {
 		return "", err
 	}
-	if err := writeTFVars(tfDir, o.Config, o.Manifest.Project, opts.Env, o.Manifest.Services, allocations, prefixLen, nameservers, o.cloneVMID, o.vmCloneVMID); err != nil {
+	if o.kept, err = o.keptDisks(ctx, tfDir, opts.Env, allocations); err != nil {
+		return "", err
+	}
+	if err := writeTFVars(tfDir, o.Config, o.Manifest.Project, opts.Env, o.Manifest.Services, allocations, prefixLen, nameservers, o.cloneVMID, o.vmCloneVMID, o.kept); err != nil {
 		return "", fmt.Errorf("writing terraform vars: %w", err)
 	}
 
