@@ -363,8 +363,9 @@ func TestSetupEnv_KeepsTheGraphForTheReconciler(t *testing.T) {
 	k := &fakeKomodo{}
 	target := Target{Project: "shop", Env: "prod", Services: []manifest.Service{
 		{Name: "db", Image: "postgres", Version: "17", Provides: manifest.InterfacePostgres, ReadyWithin: "5m"},
-		{Name: "api", Image: "caddy", Version: "2", Port: 80, Healthcheck: "/", Uses: []string{"db"}},
+		{Name: "api", Image: "caddy", Version: "2", Port: 80, Healthcheck: "/", Uses: []string{"db", "broker"}},
 		{Name: "web", Image: "caddy", Version: "2", Port: 80},
+		{Name: "broker", Image: "valkey", Version: "8", Port: 6379, Healthcheck: manifest.HealthcheckTCP},
 	}, Links: map[string]*envrepo.Links{
 		"db":  {Env: map[string]string{}},
 		"api": {Env: map[string]string{}, WaitSeconds: 300},
@@ -379,7 +380,9 @@ func TestSetupEnv_KeepsTheGraphForTheReconciler(t *testing.T) {
 	}
 	want := map[string]GraphStack{
 		"shop-db-prod":  {Uses: []string{}, ReadyWithin: 300, Wait: 0},
-		"shop-api-prod": {Uses: []string{"shop-db-prod"}, ReadyWithin: 60, Wait: 300},
+		"shop-api-prod": {Uses: []string{"shop-db-prod", "shop-broker-prod"}, ReadyWithin: 60, Wait: 300},
+		// Uses nothing itself, but the reconciler must see it ready.
+		"shop-broker-prod": {Uses: []string{}, ReadyWithin: 60, Wait: 0},
 	}
 	if !reflect.DeepEqual(g.Stacks, want) || g.Project != "shop" || g.Env != "prod" {
 		t.Errorf("graph = %+v, want %+v", g, want)
