@@ -1064,7 +1064,7 @@ func (o *Orchestrator) target(env string) rollout.Target {
 			}
 		}
 	}
-	return rollout.Target{Project: o.Manifest.Project, Env: env, Services: services, Hostnames: hostnames, Logs: o.Manifest.ShipsLogs()}
+	return rollout.Target{Project: o.Manifest.Project, Env: env, Services: services, Hostnames: hostnames, Logs: o.Manifest.ShipsLogs(), Timezone: o.Config.Timezone}
 }
 
 // targetOf is the target of env restricted to some of its services.

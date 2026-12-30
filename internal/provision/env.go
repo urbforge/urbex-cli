@@ -6,12 +6,14 @@ import (
 	"strings"
 
 	"github.com/urbforge/urbex-cli/internal/envrepo"
+	"github.com/urbforge/urbex-cli/internal/platform"
 )
 
 // envChanges is what writing the environment's folder does to the
 // variables of each service (urbforge/urbex-cli#230): plan and apply
 // both read it, so that plan says what apply does.
 func (o *Orchestrator) envChanges(env string, repo envrepo.Repo) ([]envrepo.EnvChange, error) {
+	repo.Timezone = o.Config.Timezone
 	var changes []envrepo.EnvChange
 	for _, svc := range o.Manifest.Deployables() {
 		c, err := repo.EnvChange(env, o.Manifest.Project, svc)
@@ -34,7 +36,17 @@ func describe(c envrepo.EnvChange) string {
 			parts = append(parts, p.what+" "+strings.Join(p.names, ", "))
 		}
 	}
+	if c.ChangesTimezone() {
+		parts = append(parts, fmt.Sprintf("time zone %s, was %s", orUTC(c.Timezone), orUTC(c.OldTimezone)))
+	}
 	return strings.Join(parts, "; ")
+}
+
+func orUTC(timezone string) string {
+	if timezone == "" {
+		return "UTC"
+	}
+	return timezone
 }
 
 // printEnvPending names the changes of env in urbex.yaml that a deploy
@@ -46,7 +58,7 @@ func (o *Orchestrator) printEnvPending(env string, changes []envrepo.EnvChange) 
 			continue
 		}
 		if !printed {
-			fmt.Fprintf(o.Out, "env in urbex.yaml has changes not applied to %s (%s); deploy leaves the variables as they are:\n", o.Manifest.Project, env)
+			fmt.Fprintf(o.Out, "%s (%s) has changes of its variables not applied yet; deploy leaves them as they are:\n", o.Manifest.Project, env)
 			printed = true
 		}
 		fmt.Fprintf(o.Out, "  %s: %s\n", c.Service, describe(c))
@@ -59,7 +71,7 @@ func (o *Orchestrator) printEnvPending(env string, changes []envrepo.EnvChange) 
 // printEnvChanges prints the changes, names only: values may be private
 // even when they are not secrets.
 func (o *Orchestrator) printEnvChanges(env string, changes []envrepo.EnvChange, planned bool) {
-	title := fmt.Sprintf("Variables (env in urbex.yaml) of %s (%s):", o.Manifest.Project, env)
+	title := fmt.Sprintf("Variables of %s (%s):", o.Manifest.Project, env)
 	printed := false
 	line := func(format string, args ...any) {
 		if !printed {
@@ -98,6 +110,12 @@ func (o *Orchestrator) printEnvChanges(env string, changes []envrepo.EnvChange, 
 		}
 		if len(c.Secret) > 0 {
 			line("%s: %s: also a secret of the service, which wins over urbex.yaml", c.Service, strings.Join(c.Secret, ", "))
+		}
+	}
+	for _, c := range changes {
+		if c.ChangesTimezone() && !(platform.IsUTC(c.Timezone) && platform.IsUTC(c.OldTimezone)) {
+			line("The time zone is urbex.platform.yaml's: code that stores local times without a zone will mix old and new values. TZ in a service's env keeps another one")
+			break
 		}
 	}
 }

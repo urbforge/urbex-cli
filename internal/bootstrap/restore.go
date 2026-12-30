@@ -58,7 +58,7 @@ func PrepareAnsible(cfg *platform.Config, gitopsRepoPath string) (string, error)
 	}
 	ansibleDir := filepath.Join(gitopsRepoPath, "ansible")
 	technitium := ips[Hostname("technitium")]
-	if err := writeInventory(ansibleDir, cfg.Domain, internal, PublicEndpointsFor(cfg), ips, cfg.LXCNameservers(technitium), cfg.TechnitiumNameservers(technitium)); err != nil {
+	if err := writeInventory(ansibleDir, cfg.Domain, cfg.Timezone, internal, PublicEndpointsFor(cfg), ips, cfg.LXCNameservers(technitium), cfg.TechnitiumNameservers(technitium)); err != nil {
 		return "", fmt.Errorf("writing ansible inventory: %w", err)
 	}
 	return ansibleDir, nil

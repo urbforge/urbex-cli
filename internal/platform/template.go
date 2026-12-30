@@ -1,9 +1,13 @@
 package platform
 
-import "os"
+import (
+	"os"
+	"strings"
+)
 
 const templateContent = `domain: example.com
 
+{{timezone}}
 git:
   forgeUrl: https://git.example.com
   org: urbex
@@ -60,7 +64,7 @@ keycloak:
 
 # backups: # nothing is backed up until a target is set (ADR-0036)
 #   schedule: "03:00" # every day; default 03:00
-#   timezone: Europe/Rome # default Etc/UTC
+#   timezone: Europe/Rome # default: the timezone above
 #   proxmox: # whole machines with vzdump; needs proxmox.pool and the proxmoxBackupToken credential
 #     storage: pbs # a Proxmox Backup Server datastore on another device, or a storage with the backup content
 #     # machines: [platform, projects] # default both
@@ -76,5 +80,5 @@ keycloak:
 // before running urbex bootstrap again. Credentials never go in this file
 // - see docs/decisions/0012-platform-config-and-credentials.md.
 func WriteTemplate(path string) error {
-	return os.WriteFile(path, []byte(templateContent), 0o644)
+	return os.WriteFile(path, []byte(strings.Replace(templateContent, "{{timezone}}", TimezoneLines(), 1)), 0o644)
 }

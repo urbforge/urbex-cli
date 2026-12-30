@@ -258,3 +258,74 @@ func TestEnvChange_SecretsReferencesAndOddLines(t *testing.T) {
 		}
 	}
 }
+
+// urbforge/urbex-cli#227: the platform's zone is TZ, under the service's
+// own, and not for databases.
+func TestDefaults_Timezone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		svc  manifest.Service
+		want string
+	}{
+		{"built", manifest.Service{Runtime: "go"}, "Europe/Rome"},
+		{"image", manifest.Service{Image: "ghcr.io/x/app", Version: "1"}, "Europe/Rome"},
+		{"postgres provider", manifest.Service{Image: "ghcr.io/x/mydb", Version: "1", Provides: manifest.InterfacePostgres}, ""},
+		{"mariadb", manifest.Service{Image: "docker.io/library/mariadb", Version: "11"}, ""},
+		{"web", manifest.Service{Runtime: manifest.WebRuntime}, ""},
+	} {
+		if got := Defaults(tc.svc, "Europe/Rome")[TimezoneVar]; got != tc.want {
+			t.Errorf("%s: TZ = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	java := Defaults(manifest.Service{Runtime: "java"}, "Europe/Rome")
+	if len(java) != 2 {
+		t.Errorf("java keeps its memory too: %v", java)
+	}
+}
+
+func TestEnvChange_Timezone(t *testing.T) {
+	f := envFixture{t, Repo{Path: t.TempDir()}}
+	f.apply(m{"A": "1"})
+	check := func(vars map[string]string, from, to string, restarts bool) {
+		t.Helper()
+		c := f.apply(vars)
+		if c.OldTimezone != from || c.Timezone != to || c.Restarts() != restarts {
+			t.Errorf("zone %q -> %q, restarts %v; want %q -> %q, %v", c.OldTimezone, c.Timezone, c.Restarts(), from, to, restarts)
+		}
+		data, _ := os.ReadFile(f.path(DefaultsFile))
+		listed := strings.Contains(read(t, f.path(ComposeFile)), "- "+DefaultsFile)
+		if (len(data) > 0) != listed {
+			t.Errorf("%s exists: %v, loaded: %v", DefaultsFile, len(data) > 0, listed)
+		}
+	}
+	check(m{"A": "1"}, "", "", false)
+
+	// A deploy doesn't bring it.
+	f.repo.Timezone, f.repo.KeepVariables = "Europe/Rome", true
+	f.repo.WriteService("staging", "my-app", f.service(m{"A": "1"}), "img", false, nil)
+	if _, err := os.Stat(f.path(DefaultsFile)); err == nil {
+		t.Error("deploy must not set the time zone")
+	}
+	f.repo.KeepVariables = false
+
+	check(m{"A": "1"}, "", "Europe/Rome", true)
+	check(m{"A": "1"}, "Europe/Rome", "Europe/Rome", false)
+
+	// Nor takes it away, or changes it.
+	f.repo.Timezone, f.repo.KeepVariables = "Asia/Tokyo", true
+	f.repo.WriteService("staging", "my-app", f.service(m{"A": "1"}), "img", false, nil)
+	if got := read(t, f.path(DefaultsFile)); !strings.Contains(got, "TZ=Europe/Rome\n") {
+		t.Errorf("deploy changed the time zone:\n%s", got)
+	}
+	f.repo.KeepVariables = false
+
+	check(m{"A": "1", "TZ": "Etc/UTC"}, "", "", true) // its own wins; it restarts for the new variable
+	f.repo.Timezone = "Europe/Paris"
+	check(m{"A": "1", "TZ": "Etc/UTC"}, "", "", false)
+	f.repo.Timezone = ""
+	check(m{"A": "1", "TZ": "Etc/UTC"}, "", "", false)
+	f.repo.Timezone = "Europe/Rome"
+	f.apply(m{"A": "1"})
+	f.repo.Timezone = ""
+	check(m{"A": "1"}, "Europe/Rome", "", true)
+}

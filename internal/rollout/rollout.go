@@ -149,6 +149,8 @@ type Target struct {
 	// Logs: the telemetry agents ship the services' logs
 	// (the manifest's observability.logs).
 	Logs bool
+	// Timezone is the platform's, which the services get as TZ.
+	Timezone string
 	// Links, by service name, are the generated files and the wait of the
 	// services that provide or use something (ADR-0028).
 	Links map[string]*envrepo.Links
@@ -368,6 +370,7 @@ func (r *Rollout) ensureTrunk(ctx context.Context, project string) error {
 // WriteEnv (re)generates what urbex owns in each service's folder of the
 // GitOps repo - see envrepo.Repo.WriteService.
 func (r *Rollout) WriteEnv(t Target, repo envrepo.Repo) error {
+	repo.Timezone = t.Timezone
 	for _, svc := range t.Services {
 		follow := FollowsMainByDefault(t.Env) && !svc.FromImage()
 		if err := repo.WriteService(t.Env, t.Project, svc, r.Image(t.Project, svc), follow, t.Links[svc.Name]); err != nil {
@@ -1109,7 +1112,7 @@ func (r *Rollout) stackConfig(name string, t Target, svc manifest.Service) komod
 		{Path: envrepo.ConfigFile, Requires: "Redeploy"},
 		{Path: envrepo.SecretsFile, Requires: "Redeploy"},
 	}
-	if envrepo.Defaults(svc) != nil {
+	if envrepo.Defaults(svc, t.Timezone) != nil {
 		configFiles = append(configFiles, komodo.ConfigFile{Path: envrepo.DefaultsFile, Requires: "Redeploy"})
 	}
 	var ignore []string

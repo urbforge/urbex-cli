@@ -120,6 +120,7 @@ func (f *fakeRollout) SetupProject(ctx context.Context, project string, services
 }
 
 func (f *fakeRollout) WriteEnv(t rollout.Target, repo envrepo.Repo) error {
+	repo.Timezone = t.Timezone
 	for _, svc := range t.Services {
 		image, follow := "192.168.1.200:3000/urbex/"+t.Project+"-"+svc.Name, rollout.FollowsMainByDefault(t.Env)
 		if svc.FromImage() {

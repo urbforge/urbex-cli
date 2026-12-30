@@ -3,6 +3,8 @@ package discover
 import (
 	"fmt"
 	"strings"
+
+	"github.com/urbforge/urbex-cli/internal/platform"
 )
 
 // proposal writes urbex.platform.yaml from what was found, saying where
@@ -21,6 +23,7 @@ func proposal(r *Result) string {
 	w("# See docs/reference/platform-config.md in urbforge/urbex.")
 	w("domain: %s   # %s", domain, domainNote)
 	w("")
+	w("%s", platform.TimezoneLines())
 	w("git:")
 	w("  forgeUrl: https://git-urbex.%s", domain)
 	w("  org: urbex")

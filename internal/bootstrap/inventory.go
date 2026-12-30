@@ -44,6 +44,7 @@ type inventoryVars struct {
 	KomodoAdminUsername string `yaml:"komodo_admin_username"`
 	KomodoServerName    string `yaml:"komodo_server_name"`
 	KomodoVersion       string `yaml:"komodo_version"`
+	KomodoTimezone      string `yaml:"komodo_timezone,omitempty"`
 	KomodoCoreAddress   string `yaml:"komodo_core_address"`
 	// KeycloakPublicURL is Keycloak's public address, when it has one:
 	// the issuer the apps' users see.
@@ -72,7 +73,7 @@ type inventoryRoot struct {
 // lxcNameservers are every LXC's nameservers but Technitium's,
 // technitiumNameservers its own (platform.Config's LXCNameservers and
 // TechnitiumNameservers).
-func writeInventory(ansibleDir, domain string, ep Endpoints, pub PublicEndpoints, serviceIPs map[string]string, lxcNameservers, technitiumNameservers []string) error {
+func writeInventory(ansibleDir, domain, timezone string, ep Endpoints, pub PublicEndpoints, serviceIPs map[string]string, lxcNameservers, technitiumNameservers []string) error {
 	repoPath := filepath.Dir(ansibleDir)
 	if err := knownhosts.Ensure(repoPath); err != nil {
 		return err
@@ -96,6 +97,7 @@ func writeInventory(ansibleDir, domain string, ep Endpoints, pub PublicEndpoints
 				GiteaAdminUsername:    GiteaAdminUser,
 				KomodoAdminUsername:   KomodoAdminUser,
 				KomodoServerName:      KomodoServerName,
+				KomodoTimezone:        timezone,
 				KomodoVersion:         KomodoVersion,
 				KomodoCoreAddress:     ep.KomodoURL,
 				KeycloakPublicURL:     httpsURL(pub.Keycloak),

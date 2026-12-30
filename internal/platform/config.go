@@ -32,7 +32,13 @@ type DockerConfig struct {
 
 // Config is the parsed content of urbex.platform.yaml.
 type Config struct {
-	Domain     string           `yaml:"domain"`
+	Domain string `yaml:"domain"`
+
+	// Timezone is the platform's IANA time zone, e.g. Europe/Rome: the TZ
+	// of the projects' services, and the default of the backups' schedule,
+	// Grafana and Komodo. "" is UTC (urbforge/urbex-cli#227).
+	Timezone string `yaml:"timezone,omitempty"`
+
 	Git        GitConfig        `yaml:"git"`
 	Cloudflare CloudflareConfig `yaml:"cloudflare"`
 	Proxmox    ProxmoxConfig    `yaml:"proxmox"`
@@ -571,6 +577,9 @@ func LoadFile(path string) (*Config, error) {
 
 func applyDefaults(cfg *Config) {
 	cfg.Komodo.BuildCache = cfg.Komodo.BuildCache.WithDefaults()
+	if cfg.Backups.Timezone == "" {
+		cfg.Backups.Timezone = cfg.Timezone
+	}
 	cfg.Backups = cfg.Backups.WithDefaults()
 	if cfg.Git.ForgeURL == "" {
 		cfg.Git.ForgeURL = cfg.Git.LegacyGiteaURL
@@ -668,6 +677,9 @@ func (c *Config) Validate() []string {
 		}
 	}
 	errs = append(errs, c.validateResources()...)
+	if c.Timezone != "" && !ValidTimezone(c.Timezone) {
+		errs = append(errs, "timezone: "+c.Timezone+" is not an IANA time zone, such as Europe/Rome or Etc/UTC")
+	}
 	errs = append(errs, c.validateBackups()...)
 
 	return errs
