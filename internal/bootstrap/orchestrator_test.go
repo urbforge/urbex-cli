@@ -734,3 +734,17 @@ func TestRun_RefusesAPlatformStillOnGitea(t *testing.T) {
 		}
 	}
 }
+
+func TestObservabilityStack_Timezone(t *testing.T) {
+	for zone, want := range map[string]string{"": "", "Europe/Rome": "Europe/Rome"} {
+		cfg := validConfig()
+		cfg.Timezone = zone
+		st, err := (&Orchestrator{Config: cfg, Credentials: &credentials.Credentials{}}).observabilityStack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.Config["GF_DATE_FORMATS_DEFAULT_TIMEZONE"]; got != want {
+			t.Errorf("zone %q: Grafana's is %q", zone, got)
+		}
+	}
+}

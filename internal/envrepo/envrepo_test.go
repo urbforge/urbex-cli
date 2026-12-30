@@ -266,7 +266,7 @@ func TestDefaults(t *testing.T) {
 		{"go", manifest.Service{Runtime: "go"}, ""},
 		{"a published image", manifest.Service{Image: "docker.io/library/tomcat", Version: "11"}, ""},
 	} {
-		got := Defaults(tc.svc)[JavaOptionsVar]
+		got := Defaults(tc.svc, "")[JavaOptionsVar]
 		if got != tc.want {
 			t.Errorf("%s: %s = %q, want %q", tc.name, JavaOptionsVar, got, tc.want)
 		}

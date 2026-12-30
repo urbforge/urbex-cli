@@ -40,13 +40,23 @@ type EnvChange struct {
 	// Secret are in urbex.yaml and also secrets of the service, which win.
 	Secret []string
 
+	// Timezone and OldTimezone are the TZ the service gets from the
+	// platform's time zone and the one it has; "" is none, UTC. They are
+	// the same if the service sets its own TZ, which wins.
+	Timezone, OldTimezone string
+
 	config  string            // the config.env to write
 	applied map[string]string // the record to write
 }
 
 // Restarts reports whether the change restarts a running service.
 func (c EnvChange) Restarts() bool {
-	return !c.New && len(c.Added)+len(c.Changed)+len(c.Removed) > 0
+	return !c.New && (c.ChangesTimezone() || len(c.Added)+len(c.Changed)+len(c.Removed) > 0)
+}
+
+// ChangesTimezone reports whether an existing service changes time zone.
+func (c EnvChange) ChangesTimezone() bool {
+	return !c.New && c.Timezone != c.OldTimezone
 }
 
 // EnvChange works out what WriteService does to the variables of svc in
@@ -164,6 +174,14 @@ func (r Repo) EnvChange(env, project string, svc manifest.Service) (EnvChange, e
 		}
 	}
 	c.config = editEnv(string(data), set, unset)
+
+	own, _ := parseEnv(c.config)
+	if _, ok := own[TimezoneVar]; !ok && !slices.Contains(secretKeys, TimezoneVar) && !generated[TimezoneVar] {
+		if c.OldTimezone, err = r.writtenTimezone(env, project, svc.Name); err != nil {
+			return c, err
+		}
+		c.Timezone = Defaults(svc, r.Timezone)[TimezoneVar]
+	}
 	return c, nil
 }
 
@@ -210,6 +228,40 @@ func (r Repo) AppliedReferences(env, project string, svc manifest.Service) (map[
 		}
 	}
 	return out, nil
+}
+
+// TimezoneVar is the variable a service reads its time zone from.
+const TimezoneVar = "TZ"
+
+// databaseImages are the names of the well-known databases' images.
+var databaseImages = []string{"postgres", "postgresql", "postgis", "pgvector", "timescaledb", "timescaledb-ha",
+	"mariadb", "mysql", "mysql-server", "percona", "percona-server", "mongo", "mongodb", "influxdb", "clickhouse", "clickhouse-server",
+	"cockroach", "cassandra", "couchdb"}
+
+func isDatabase(svc manifest.Service) bool {
+	return svc.Provides == manifest.InterfacePostgres || svc.FromImage() && slices.Contains(databaseImages, path.Base(svc.Image))
+}
+
+// writtenTimezone is the TZ in the service's DefaultsFile, "" for none.
+func (r Repo) writtenTimezone(env, project, service string) (string, error) {
+	data, err := os.ReadFile(r.file(env, project, service, DefaultsFile))
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	vars, _ := parseEnv(string(data))
+	return vars[TimezoneVar], nil
+}
+
+// defaults are Defaults with the platform's time zone or, with
+// KeepVariables, the one the service has.
+func (r Repo) defaults(env, project string, svc manifest.Service) (map[string]string, error) {
+	timezone := r.Timezone
+	if _, err := os.Stat(r.file(env, project, svc.Name, ComposeFile)); r.KeepVariables && err == nil {
+		if timezone, err = r.writtenTimezone(env, project, svc.Name); err != nil {
+			return nil, err
+		}
+	}
+	return Defaults(svc, timezone), nil
 }
 
 // applied reads the record; false if there is none yet.

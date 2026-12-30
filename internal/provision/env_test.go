@@ -115,7 +115,7 @@ func TestDeploy_LeavesTheVariablesAsApplied(t *testing.T) {
 			if opts.Version == "1.0.0" && version(t, dir, "staging", "api").Version != "1.0.0" {
 				t.Error("the version must change")
 			}
-			for _, want := range []string{"NEW_PW", "NEW_REF", "deploy leaves the variables as they are", "'urbex plan staging', then 'urbex apply staging'"} {
+			for _, want := range []string{"NEW_PW", "NEW_REF", "deploy leaves them as they are", "'urbex plan staging', then 'urbex apply staging'"} {
 				if !strings.Contains(out.String(), want) {
 					t.Errorf("deploy should say %q:\n%s", want, out)
 				}
@@ -134,5 +134,51 @@ func TestDeploy_LeavesTheVariablesAsApplied(t *testing.T) {
 				t.Errorf("apply should bring the references:\n%s", got)
 			}
 		})
+	}
+}
+
+// urbforge/urbex-cli#227: plan, apply and deploy name the services whose
+// time zone changes.
+func TestPlanApplyDeploy_NameTheTimezone(t *testing.T) {
+	dir := t.TempDir()
+	m := linkedManifest()
+	o, ro, _, out, _ := imagesOrchestrator(m)
+	o.Secrets, o.Volumes = memStore{}, newFakeVolumes()
+	ro.mainVersion = "a1b2c3d"
+	apply(t, o, dir)
+	opts := Options{Env: "staging", GitOpsRepoPath: dir}
+	const mix = "will mix old and new values"
+
+	cfg := *o.Config
+	cfg.Timezone = "Europe/Rome"
+	o.Config = &cfg
+	out.Reset()
+	rollback := opts
+	rollback.Version = "1.0.0"
+	if err := o.Deploy(context.Background(), rollback); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "api: time zone Europe/Rome, was UTC\nTo bring them") {
+		t.Errorf("deploy:\n%s", out)
+	}
+	out.Reset()
+	if err := o.Plan(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "api: time zone Europe/Rome, was UTC - apply restarts it") || !strings.Contains(out.String(), mix) || strings.Contains(out.String(), "db: time zone") {
+		t.Errorf("plan:\n%s", out)
+	}
+	out.Reset()
+	apply(t, o, dir)
+	if !strings.Contains(out.String(), "api: time zone Europe/Rome, was UTC - it restarts") || !strings.Contains(out.String(), mix) {
+		t.Errorf("apply:\n%s", out)
+	}
+	if got := readFile(t, dir, "environments/staging/my-app/api/urbex.defaults.env"); !strings.Contains(got, "TZ=Europe/Rome\n") {
+		t.Errorf("defaults:\n%s", got)
+	}
+	out.Reset()
+	apply(t, o, dir)
+	if strings.Contains(out.String(), "time zone") {
+		t.Errorf("a second apply has nothing to say:\n%s", out)
 	}
 }

@@ -98,6 +98,9 @@ type Repo struct {
 	// them: WriteService doesn't bring the changes of urbex.yaml's env. For
 	// urbex deploy, so that a rollback changes the version alone.
 	KeepVariables bool
+	// Timezone is the platform's time zone, which the services get as TZ;
+	// "" leaves them their image's, UTC.
+	Timezone string
 }
 
 func (r Repo) file(env, project, service, name string) string {
@@ -153,15 +156,19 @@ func (r Repo) WriteService(env, project string, svc manifest.Service, image stri
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, ComposeFile), []byte(renderCompose(env, project, svc, image, links)), 0o644); err != nil {
+	defaultsPath := filepath.Join(dir, DefaultsFile)
+	defaults, err := r.defaults(env, project, svc)
+	if err != nil {
 		return err
 	}
-	defaultsPath := filepath.Join(dir, DefaultsFile)
-	if defaults := Defaults(svc); defaults != nil {
+	if defaults != nil {
 		if err := os.WriteFile(defaultsPath, []byte(renderDefaults(defaults)), 0o644); err != nil {
 			return err
 		}
 	} else if err := os.Remove(defaultsPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, ComposeFile), []byte(renderCompose(env, project, svc, image, links, defaults != nil)), 0o644); err != nil {
 		return err
 	}
 	if links != nil {
@@ -296,7 +303,21 @@ const javaMemoryMargin = 256
 // -XX:MaxRAM tells it what it has: the application's memory
 // (resources.memory, its share of the machine) less javaMemoryMargin,
 // at least half of it; the JVM's default percentages apply to that.
-func Defaults(svc manifest.Service) map[string]string {
+//
+// timezone, if set, is TZ (urbforge/urbex-cli#227), but not for a
+// database, which stays in UTC: its zone decides what it stores.
+func Defaults(svc manifest.Service, timezone string) map[string]string {
+	vars := javaDefaults(svc)
+	if timezone != "" && !svc.IsWeb() && !isDatabase(svc) {
+		if vars == nil {
+			vars = map[string]string{}
+		}
+		vars[TimezoneVar] = timezone
+	}
+	return vars
+}
+
+func javaDefaults(svc manifest.Service) map[string]string {
 	if svc.Runtime != "java" || svc.FromImage() {
 		return nil
 	}
@@ -317,7 +338,7 @@ func JavaMaxRAM(mb int) int {
 // secrets are left to deploy time: VERSION comes from version.env, which
 // Komodo passes to compose as an --env-file, and the decrypted secrets
 // file from SecretsEnvVar (absent, and then skipped, without secrets).
-func renderCompose(env, project string, svc manifest.Service, image string, links *Links) string {
+func renderCompose(env, project string, svc manifest.Service, image string, links *Links, defaults bool) string {
 	if svc.IsWeb() {
 		return renderWebCompose(env, project, image)
 	}
@@ -335,7 +356,7 @@ func renderCompose(env, project string, svc manifest.Service, image string, link
 		b.WriteString("      wait:\n")
 		b.WriteString("        condition: service_completed_successfully\n")
 	}
-	writeEnvFiles(&b, links != nil, Defaults(svc) != nil)
+	writeEnvFiles(&b, links != nil, defaults)
 	// An application from a published image reads its own variables: it
 	// gets no PORT, and publishes its port only if it declares one.
 	vars := map[string]string{}

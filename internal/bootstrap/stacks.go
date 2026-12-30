@@ -197,6 +197,10 @@ func (o *Orchestrator) observabilityStack() (PlatformStack, error) {
 	// Written even without the node's token, so that removing it turns
 	// the exporter off.
 	st.Environment = "COMPOSE_PROFILES=\nURBEX_PVE_NODE_IP=\n" + dnsEnv
+	if tz := o.Config.Timezone; tz != "" {
+		// What the dashboards show, for who doesn't choose another.
+		st.Config["GF_DATE_FORMATS_DEFAULT_TIMEZONE"] = tz
+	}
 	file, secrets, err := AlertsProvisioning(o.Config.Observability.Alerts, o.Credentials)
 	if err != nil {
 		return st, err

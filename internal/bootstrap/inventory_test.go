@@ -18,7 +18,7 @@ func TestWriteInventory_Nameservers(t *testing.T) {
 		t.Fatal(err)
 	}
 	ips := map[string]string{"urbex-technitium": "192.168.1.202", "urbex-gitea": "192.168.1.200"}
-	if err := writeInventory(ansibleDir, "example.com", Endpoints{}, PublicEndpoints{}, ips, []string{"192.168.1.202"}, []string{"192.168.1.202", "192.168.1.53"}); err != nil {
+	if err := writeInventory(ansibleDir, "example.com", "Europe/Rome", Endpoints{}, PublicEndpoints{}, ips, []string{"192.168.1.202"}, []string{"192.168.1.202", "192.168.1.53"}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(ansibleDir, "inventory.yml"))
@@ -28,6 +28,9 @@ func TestWriteInventory_Nameservers(t *testing.T) {
 	var inv inventoryRoot
 	if err := yaml.Unmarshal(data, &inv); err != nil {
 		t.Fatal(err)
+	}
+	if inv.All.Vars.KomodoTimezone != "Europe/Rome" {
+		t.Errorf("komodo_timezone = %q", inv.All.Vars.KomodoTimezone)
 	}
 	for group, want := range map[string]string{"urbex_technitium": "192.168.1.202,192.168.1.53", "urbex_gitea": "192.168.1.202"} {
 		for host, h := range inv.All.Children[group].Hosts {

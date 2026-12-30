@@ -287,6 +287,7 @@ step scaffold "bootstrap: scaffold urbex.platform.yaml" '
 prep_bootstrap() {
 cat >"$WORK/gitops/urbex.platform.yaml" <<EOF
 domain: urbex.test
+timezone: Asia/Tokyo
 git:
   forgeUrl: http://$NET.200:3000
   org: urbex
@@ -593,6 +594,9 @@ step env "variables added, changed and removed in urbex.yaml reach the service; 
   [ "$(vars)" = "E2E_ONE=other GREETING_ENV=edited-by-hand " ] || fail "changed and removed: the container has $(vars)"
   urbex apply staging
   [ "$(vars)" = "GREETING_ENV=edited-by-hand " ] || fail "back to urbex.yaml: the container has $(vars)"
+  # The platform'"'"'s time zone (urbforge/urbex-cli#227); the image has tzdata.
+  zone=$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.210 "docker exec hello-api-staging-app-1 date +%Z")
+  [ "$zone" = JST ] || fail "the service is in $zone, want the platform'"'"'s JST"
   echo "ok: the container follows urbex.yaml, and keeps what was edited by hand"'
 
 step pushes "pushes in a row, and secrets set in a row: the last values run, no run of the Procedure fails" '

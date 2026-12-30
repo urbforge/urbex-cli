@@ -10,6 +10,8 @@ RUN if [ -n "$SERVICE" ] && [ -d "./cmd/$SERVICE" ]; then pkg="./cmd/$SERVICE"; 
  && CGO_ENABLED=0 go build -o /out/app "$pkg"
 
 FROM docker.io/library/alpine:3.22
+# Alpine has no time zones: without them TZ is ignored, with no warning.
+RUN apk add --no-cache tzdata
 RUN adduser -D -H app
 COPY --from=build /out/app /usr/local/bin/app
 USER app
