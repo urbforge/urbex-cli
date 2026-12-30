@@ -61,6 +61,9 @@ func TestApply_MovedApplication(t *testing.T) {
 			if !strings.Contains(f.out.String(), tc.moves+": apply takes it down on the old machine") {
 				t.Errorf("plan lacks %q:\n%s", tc.moves, f.out)
 			}
+			if !strings.Contains(f.out.String(), "It is down in between") {
+				t.Errorf("plan must say that it is down while it moves:\n%s", f.out)
+			}
 			if len(f.ro.takenDown) > 0 {
 				t.Fatalf("plan took down %v", f.ro.takenDown)
 			}

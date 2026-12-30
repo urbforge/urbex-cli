@@ -97,6 +97,6 @@ func (o *Orchestrator) printMoves(ctx context.Context, env string) {
 		return
 	}
 	for _, m := range o.movedServices(env, machines) {
-		fmt.Fprintf(o.Out, "%s moves from %s to %s: apply takes it down on the old machine, then starts it on the new one.\n", m.name, m.from, m.to)
+		fmt.Fprintf(o.Out, "%s moves from %s to %s: apply takes it down on the old machine, then starts it on the new one. It is down in between, for some minutes if the new machine has to be created.\n", m.name, m.from, m.to)
 	}
 }
