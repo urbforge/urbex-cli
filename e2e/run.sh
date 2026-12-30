@@ -1084,8 +1084,25 @@ step group "an LXC group: two applications on one machine, each with its own Sta
   done
   [ "$(komodo_stack_state urbex-telemetry-box-pair-prod)" = running ] || fail "the group machine should have one telemetry agent"
   python3 -c "import json,sys; d=json.load(open(sys.argv[1]))[\"entries\"]; assert \"box-pair-prod\" in d and \"box-web-prod\" not in d, list(d)" /work/gitops/state/allocations.json || fail "the ledger should hold the group machine, not its applications"
+
+  # who leaves urbex.yaml: plan names it, apply removes what it has and
+  # leaves web, on the same machine, alone (urbforge/urbex-cli#248).
+  on() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.212 "$1"; }
+  web=$(on "docker inspect -f {{.State.StartedAt}} box-web-prod-app-1")
+  sed "/- name: who/,/- name: solo/{/- name: solo/!d}" urbex.yaml >/tmp/box.yaml
+  urbex plan prod --file /tmp/box.yaml >/tmp/plan.log 2>&1 || { cat /tmp/plan.log; fail "plan without who failed"; }
+  grep -q "who is no longer in urbex.yaml: apply deletes its container and Komodo Stack box-who-prod" /tmp/plan.log || { cat /tmp/plan.log; fail "plan should name who and what goes with it"; }
+  expect_http http://$NET.212:8081/ "Hostname" 5
+  urbex apply prod --file /tmp/box.yaml >/tmp/apply.log 2>&1 || { cat /tmp/apply.log; fail "apply without who failed"; }
+  [ -z "$(on "docker ps -aq --filter name=box-who-prod")" ] || fail "who still has a container: $(on "docker ps -a")"
+  if komodo_names Stacks | grep -qw box-who-prod; then fail "who still has a Stack"; fi
+  test ! -e /work/gitops/environments/prod/box/who || fail "who still has its folder in the gitops repo"
+  [ -z "$(technitium_record who.box.urbex.urbex.test)" ] || fail "who still has its internal dns record"
+  [ "$(on "docker inspect -f {{.State.StartedAt}} box-web-prod-app-1")" = "$web" ] || fail "web was restarted"
+  expect_http http://$NET.212/ "Welcome to nginx" 5
+  [ "$(technitium_record web.box.urbex.urbex.test)" = "$NET.212" ] || fail "web lost its internal dns record"
   urbex destroy prod >/tmp/destroy.log 2>&1 || { cat /tmp/destroy.log; fail "destroy of the grouped stack failed"; }
-  echo "ok: the group is one machine, its applications each a Stack and a name"'
+  echo "ok: the group is one machine, its applications each a Stack and a name; one removed from urbex.yaml goes, the other stays up"'
 
 prep_network() {
   forget_project site site-web-prod

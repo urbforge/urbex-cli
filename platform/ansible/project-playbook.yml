@@ -103,6 +103,25 @@
       register: urbex_grown
       changed_when: "'is now' in urbex_grown.stdout"
 
+# With --delete-data, the volumes of an application removed from an LXC
+# group (urbforge/urbex-cli#248): urbex apply has taken its containers down
+# and passes the folders. They are emptied, not detached: Proxmox detaches a
+# mount point only when the LXC restarts, with the group's other
+# applications. A folder that isn't a mount point is left alone.
+- name: Delete the data of removed applications
+  hosts: all
+  become: true
+  tasks:
+    - name: Empty their volumes
+      ansible.builtin.shell: |
+        mountpoint -q "{{ item }}" || exit 0
+        find "{{ item }}" -xdev -mindepth 1 -delete && echo emptied
+      args:
+        executable: /bin/bash
+      loop: "{{ (urbex_removed_volume_paths | default({}))[inventory_hostname] | default([]) }}"
+      register: urbex_emptied
+      changed_when: "'emptied' in urbex_emptied.stdout"
+
 # A named volume is a Docker volume on the folder of a mount point. Docker
 # fills it with the image's files, and their owners, only when the folder
 # is empty, and a mount point formatted ext4 has a lost+found. Nothing is

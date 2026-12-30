@@ -870,3 +870,32 @@ func TestEnsureStack_ARefusedCreateFailsAtOnce(t *testing.T) {
 		t.Fatalf("EnsureStack = %v after %d creates, want Komodo's error at once", err, creates)
 	}
 }
+
+func TestStackPlace(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/read/ListStacks":
+			w.Write([]byte(`[{"name":"shop-who-prod"},{"name":"shop-old-prod"}]`))
+		case "/read/ListServers":
+			w.Write([]byte(`[{"id":"a1","name":"urbex-komodo"},{"id":"b2","name":"shop-tools-prod"}]`))
+		case "/read/GetStack":
+			var body map[string]string
+			json.NewDecoder(r.Body).Decode(&body)
+			id := map[string]string{"shop-who-prod": "b2", "shop-old-prod": "gone"}[body["stack"]]
+			w.Write([]byte(`{"name":"` + body["stack"] + `","config":{"server_id":"` + id + `","run_directory":"environments/prod/shop/x"}}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	c := New(server.URL, "k", "s")
+	for name, want := range map[string]string{"shop-who-prod": "shop-tools-prod", "shop-old-prod": ""} {
+		place, ok, err := c.StackPlace(context.Background(), name)
+		if err != nil || !ok || place.Server != want || place.RunDirectory != "environments/prod/shop/x" {
+			t.Errorf("%s: %+v, %v, %v; want server %q", name, place, ok, err, want)
+		}
+	}
+	if _, ok, err := c.StackPlace(context.Background(), "shop-never-prod"); ok || err != nil {
+		t.Errorf("a Stack that doesn't exist: %v, %v", ok, err)
+	}
+}

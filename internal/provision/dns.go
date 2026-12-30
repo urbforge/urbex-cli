@@ -12,6 +12,7 @@ import (
 type TechnitiumAPI interface {
 	SetRecord(ctx context.Context, zone, domain, ip string) error
 	DeleteRecord(ctx context.Context, zone, domain, ip string) error
+	GetRecords(ctx context.Context, zone, domain string) ([]string, error)
 }
 
 // InternalHostname is where a service of the project resolves inside the

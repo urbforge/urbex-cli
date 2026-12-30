@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"text/template"
 
 	assets "github.com/urbforge/urbex-cli/platform"
@@ -89,6 +90,35 @@ func WriteTelemetryAgent(repoPath string, a TelemetryAgent, ep Endpoints) error 
 // RemoveTelemetryAgent deletes host's telemetry Stack folder.
 func RemoveTelemetryAgent(repoPath, host string) error {
 	return os.RemoveAll(filepath.Join(repoPath, filepath.FromSlash(TelemetryDir), host))
+}
+
+// ProjectTelemetryHosts are the LXCs of a project's environment that have
+// a telemetry Stack folder in the GitOps repo, by its labels: a name alone
+// can't tell project a-b's service c from project a's service b-c.
+func ProjectTelemetryHosts(repoPath, project, env string) ([]string, error) {
+	root := filepath.Join(repoPath, filepath.FromSlash(TelemetryDir))
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(root, e.Name(), "compose.yaml"))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if strings.Contains(string(data), fmt.Sprintf("\n      urbex.project: %q\n", project)) &&
+			strings.Contains(string(data), fmt.Sprintf("\n      urbex.env: %q\n", env)) {
+			hosts = append(hosts, e.Name())
+		}
+	}
+	return hosts, nil
 }
 
 // TelemetryStackConfig is the Komodo Stack of host's telemetry agent:
