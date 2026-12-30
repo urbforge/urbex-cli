@@ -33,6 +33,8 @@ type fakeGitea struct {
 	// build finishing would.
 	imagesAfter int
 	lookups     int
+	// heads are main's head at each look, the last one from then on.
+	heads []string
 }
 
 func (f *fakeGitea) EnsureRepo(ctx context.Context, owner, name string) error {
@@ -61,6 +63,13 @@ func (f *fakeGitea) CreateTag(ctx context.Context, owner, repo, tag, target, mes
 	return nil
 }
 func (f *fakeGitea) BranchCommit(ctx context.Context, owner, repo, branch string) (string, error) {
+	if len(f.heads) > 0 {
+		head := f.heads[0]
+		if len(f.heads) > 1 {
+			f.heads = f.heads[1:]
+		}
+		return head, nil
+	}
 	return "1234567890abcdef1234567890abcdef12345678", nil
 }
 func (f *fakeGitea) ResolveCommit(ctx context.Context, owner, repo, ref string) (string, error) {
@@ -741,6 +750,24 @@ func TestBuildMain_RunsTheReleaseActionAsAPushToMainWould(t *testing.T) {
 	k.actionFail = true
 	if err := r.BuildMain(context.Background(), "my-app"); err == nil || !strings.Contains(err.Error(), "main@1234567 failed") {
 		t.Errorf("expected the failed build reported, got %v", err)
+	}
+}
+
+// urbforge/urbex-cli#236: main moves on while its build waits; the
+// release Action skips it, and BuildMain goes on with the new head.
+func TestBuildMain_FollowsMainWhenItMovesOn(t *testing.T) {
+	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	k := &fakeKomodo{}
+	r := newRollout(&fakeGitea{heads: []string{a, b, c, c}}, k, &fakeGit{})
+	if err := r.BuildMain(context.Background(), "my-app"); err != nil {
+		t.Fatalf("BuildMain: %v", err)
+	}
+	var built []string
+	for _, args := range k.actions {
+		built = append(built, args["WEBHOOK_BODY"].(map[string]any)["after"].(string))
+	}
+	if !reflect.DeepEqual(built, []string{a, b, c}) {
+		t.Errorf("built %v, want each head until it stays", built)
 	}
 }
 

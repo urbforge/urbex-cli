@@ -597,6 +597,15 @@ step pushes "pushes in a row, and secrets set in a row: the last values run, no 
   [ "$failed" = 0 ] || fail "$failed runs of a Procedure failed since bootstrap (urbforge/urbex-cli#213)"
   echo "ok: the last values run, no failed run"'
 
+step superseded "three pushes to main in a row: the last runs, the one in the middle is never built" '
+  shas=""
+  for i in 1 2 3; do push_main "v4-$i"; shas="$shas $(git -C /work/dev rev-parse --short=7 HEAD)"; sleep 1; done
+  set -- $shas
+  expect_http http://$NET.210:8080/ "hello v4-3 from urbex" 300
+  expect_image hello-api "$3" 5
+  case "$(gitea_api GET "/packages/urbex/container/hello-api/$2")" in *"\"version\""*) fail "main@$2 was built, though $3 was already pushed" ;; esac
+  echo "ok: no image for main@$2 (urbforge/urbex-cli#236)"'
+
 step pin "pin staging to a release: main no longer moves it; --follow-main resumes" '
   urbex deploy staging --version 0.1.0 | tee /tmp/pin.log
   grep -q "no longer follows main" /tmp/pin.log || fail "deploy should say staging stopped following main"

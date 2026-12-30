@@ -1,5 +1,5 @@
 // deno test platform/komodo - how the release Action reports a build (release_logic.ts).
-import { BUILD_CGROUP, buildArguments, buildFailure, outOfMemory, refusedAsBusy, type StageLog } from "./release_logic.ts";
+import { BUILD_CGROUP, buildArguments, buildFailure, outOfMemory, refusedAsBusy, supersededBy, type StageLog } from "./release_logic.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -19,6 +19,12 @@ Deno.test("the build arguments keep what was set by hand, and set the cgroup onc
   eq(buildArguments(["--add-host=a:1.2.3.4", "--no-cache"]), ["--add-host=a:1.2.3.4", "--no-cache", ours]);
   eq(buildArguments(buildArguments(["--no-cache"])), ["--no-cache", ours]);
   eq(buildArguments(["--cgroup-parent", "other", "--cgroup-parent other", "--no-cache"]), ["--no-cache", ours]);
+});
+
+Deno.test("a commit is superseded once main's head is another one", () => {
+  assert(supersededBy("b", "a") === "b", "main moved on");
+  assert(supersededBy("a", "a") === undefined, "still the head");
+  assert(supersededBy(undefined, "a") === undefined, "an unknown head doesn't skip a build");
 });
 
 Deno.test("a refused run is busy, a failed build that mentions busybox isn't", () => {

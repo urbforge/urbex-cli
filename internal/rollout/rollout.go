@@ -693,12 +693,36 @@ func (r *Rollout) MainCommit(ctx context.Context, project string) (string, error
 // BuildMain has Komodo build the head of the project's main branch now
 // and set the environments that follow main to it - what a push to main
 // does - and waits for the build and the commit to the GitOps repo; the
-// deploy then follows from there.
+// deploy then follows from there. If main moves on meanwhile the build of
+// the older commit is skipped or not deployed (urbforge/urbex-cli#236):
+// BuildMain then goes on with the new head, until one is still the head
+// when its build ends.
 func (r *Rollout) BuildMain(ctx context.Context, project string) error {
 	commit, err := r.MainCommit(ctx, project)
 	if err != nil {
 		return err
 	}
+	deadline := time.Now().Add(r.timeout())
+	for {
+		if err := r.buildMainCommit(ctx, project, commit); err != nil {
+			return err
+		}
+		head, err := r.MainCommit(ctx, project)
+		if err != nil {
+			return err
+		}
+		if head == commit {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s: main keeps moving on, now to %s, before a build of it is deployed: run the command again once the pushes stop", project, shortRef(head))
+		}
+		fmt.Fprintf(r.Out, "main has moved on to %s meanwhile.\n", shortRef(head))
+		commit = head
+	}
+}
+
+func (r *Rollout) buildMainCommit(ctx context.Context, project, commit string) error {
 	fmt.Fprintf(r.Out, "Building %s main@%s on Komodo...\n", project, shortRef(commit))
 	args := map[string]any{
 		"WEBHOOK_BRANCH": bootstrap.TrunkBranch,

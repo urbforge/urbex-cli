@@ -25,6 +25,15 @@ export function buildArguments(current: string[]): string[] {
   return [...kept, `--cgroup-parent=${BUILD_CGROUP}`];
 }
 
+/**
+ * The newer commit main has moved on to, if a run for `commit` has
+ * nothing left to do: that commit's own run builds and deploys it.
+ * undefined while `commit` is main's head, and if the head is unknown.
+ */
+export function supersededBy(head: string | undefined, commit: string): string | undefined {
+  return head && head !== commit ? head : undefined;
+}
+
 /** One stage of a Komodo Update. */
 export interface StageLog {
   stage?: string;
