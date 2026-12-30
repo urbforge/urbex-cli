@@ -27,6 +27,20 @@ func TestLinks_AProviderNeedsAWayToTellItIsReady(t *testing.T) {
 	}
 }
 
+// urbforge/urbex-cli#232: an application that is ready when its port
+// answers says so, and others can use it.
+func TestLinks_ATCPHealthcheckIsEnough(t *testing.T) {
+	m := stack()
+	m.Services[1].Healthcheck = ""
+	if got := strings.Join(m.Unsupported(), "; "); !strings.Contains(got, "or tcp if an open port means it is ready") {
+		t.Errorf("the error should mention tcp: %q", got)
+	}
+	m.Services[1].Healthcheck = HealthcheckTCP
+	if got := m.Unsupported(); len(got) != 0 {
+		t.Errorf("Unsupported = %v", got)
+	}
+}
+
 func TestLinks_AValidStackHasNoErrors(t *testing.T) {
 	if got := stack().Unsupported(); len(got) != 0 {
 		t.Errorf("Unsupported = %v", got)

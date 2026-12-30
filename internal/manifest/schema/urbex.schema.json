@@ -174,7 +174,8 @@
         },
         "healthcheck": {
           "type": "string",
-          "description": "HTTP path probed (GET, inside the container) to tell whether the service is healthy. No healthcheck when omitted."
+          "description": "What tells whether the service is healthy: an HTTP path, probed with a GET inside the container, or tcp, for which the service is healthy when something listens on its port. No healthcheck when omitted.",
+          "examples": ["/healthz", "tcp"]
         },
         "ready_within": {
           "type": "string",

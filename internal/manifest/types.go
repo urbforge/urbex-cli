@@ -56,9 +56,10 @@ type Service struct {
 	Devices []string `yaml:"devices,omitempty"`
 	// Backup is how the backups' file layer copies the application's
 	// named volumes (ADR-0036).
-	Backup      *Backup `yaml:"backup,omitempty"`
-	Port        int     `yaml:"port"`
-	Healthcheck string  `yaml:"healthcheck,omitempty"`
+	Backup *Backup `yaml:"backup,omitempty"`
+	Port   int     `yaml:"port"`
+	// Healthcheck is an HTTP path, or HealthcheckTCP.
+	Healthcheck string `yaml:"healthcheck,omitempty"`
 	// ReadyWithin is how long the application may take to be ready after
 	// it starts ("90s", "5m"); "" is DefaultReadyWithin. See ReadySeconds.
 	ReadyWithin string `yaml:"ready_within,omitempty"`

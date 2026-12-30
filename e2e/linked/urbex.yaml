@@ -25,6 +25,7 @@ services:
     image: docker.io/library/caddy
     version: "2.10"
     port: 80
+    healthcheck: tcp
     uses: [api, db]
     env:
       prod:
