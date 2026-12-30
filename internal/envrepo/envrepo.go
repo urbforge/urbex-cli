@@ -94,6 +94,10 @@ func ProjectDir(env, project string) string {
 // Repo is a working copy of the GitOps repo.
 type Repo struct {
 	Path string
+	// KeepVariables leaves the services' variables as the last apply left
+	// them: WriteService doesn't bring the changes of urbex.yaml's env. For
+	// urbex deploy, so that a rollback changes the version alone.
+	KeepVariables bool
 }
 
 func (r Repo) file(env, project, service, name string) string {
@@ -143,8 +147,11 @@ func (r Repo) WriteService(env, project string, svc manifest.Service, image stri
 		return err
 	}
 	// First: it reads the generated files as the last apply left them.
-	if err := r.writeEnv(env, project, svc); err != nil {
-		return err
+	_, err := os.Stat(filepath.Join(dir, ConfigFile))
+	if !r.KeepVariables || os.IsNotExist(err) {
+		if err := r.writeEnv(env, project, svc); err != nil {
+			return err
+		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, ComposeFile), []byte(renderCompose(env, project, svc, image, links)), 0o644); err != nil {
 		return err

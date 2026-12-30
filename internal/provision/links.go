@@ -3,7 +3,9 @@ package provision
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 
 	"github.com/urbforge/urbex-cli/internal/envrepo"
 	"github.com/urbforge/urbex-cli/internal/links"
@@ -17,6 +19,30 @@ import (
 // that hold a password are encrypted into the application's generated
 // file here, and kept: a password is generated once.
 func (o *Orchestrator) linkedTarget(ctx context.Context, env string, repo envrepo.Repo) (rollout.Target, error) {
+	return o.linkedTargetOf(ctx, o.Manifest, env, repo)
+}
+
+// deployTarget is linkedTarget for urbex deploy, which changes what runs
+// and not its variables (urbforge/urbex-cli#230): those that reference
+// another application stay the ones of the last apply. One that no longer
+// resolves, because urbex.yaml doesn't use that application any more,
+// goes, as the application's connection variables do. The repo must have
+// KeepVariables, for the rest.
+func (o *Orchestrator) deployTarget(ctx context.Context, env string, repo envrepo.Repo) (rollout.Target, error) {
+	m := *o.Manifest
+	m.Services = slices.Clone(m.Services)
+	for i, svc := range m.Services {
+		refs, err := repo.AppliedReferences(env, m.Project, svc)
+		if err != nil {
+			return rollout.Target{}, err
+		}
+		maps.DeleteFunc(refs, func(_, v string) bool { return !m.Resolves(svc, v) })
+		m.Services[i].Env = map[string]map[string]string{env: refs}
+	}
+	return o.linkedTargetOf(ctx, &m, env, repo)
+}
+
+func (o *Orchestrator) linkedTargetOf(ctx context.Context, m *manifest.Manifest, env string, repo envrepo.Repo) (rollout.Target, error) {
 	t := o.target(env)
 	if !o.hasLinks() {
 		return t, nil
@@ -33,7 +59,7 @@ func (o *Orchestrator) linkedTarget(ctx context.Context, env string, repo envrep
 		}
 		existing[svc.Name] = kept
 	}
-	plan, err := links.Build(o.Manifest, env, links.Inputs{
+	plan, err := links.Build(m, env, links.Inputs{
 		Host:     func(svc manifest.Service) string { return o.InternalHostname(env, svc) },
 		Existing: existing,
 		Password: links.NewPassword,

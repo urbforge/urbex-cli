@@ -41,7 +41,8 @@ follows main by default); --follow-main resumes it.
 Doing the same by hand, or through a pull request on the GitOps repo,
 has the same effect: this command is a convenience. It also regenerates
 the services' compose files from urbex.yaml, so it is how a changed port
-or healthcheck takes effect.
+or healthcheck takes effect. The variables stay as they are: a change of
+env in urbex.yaml takes 'urbex apply', and deploy names those pending.
 
 Applications from a published image (image and version in urbex.yaml)
 run their tag's digest, pinned by the environment's first apply, until

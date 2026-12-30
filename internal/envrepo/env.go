@@ -181,6 +181,37 @@ func (r Repo) writeEnv(env, project string, svc manifest.Service) error {
 	return os.WriteFile(r.file(env, project, svc.Name, AppliedFile), []byte(renderApplied(c.applied)), 0o644)
 }
 
+// AppliedReferences are the variables of svc in env that reference
+// another application (${db.url}) as the last apply left them, not as
+// urbex.yaml has them now. Their values are generated at every deploy, so
+// KeepVariables alone doesn't keep them. Without a record they are the
+// ones of urbex.yaml that have a value already.
+func (r Repo) AppliedReferences(env, project string, svc manifest.Service) (map[string]string, error) {
+	base, recorded, err := r.applied(env, project, svc.Name)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	if recorded {
+		for k, v := range base {
+			if len(manifest.References(v)) > 0 {
+				out[k] = plainValue(v)
+			}
+		}
+		return out, nil
+	}
+	generated, err := r.generatedKeys(env, project, svc.Name)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range svc.EnvFor(env) {
+		if generated[k] && len(manifest.References(v)) > 0 {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
 // applied reads the record; false if there is none yet.
 func (r Repo) applied(env, project, service string) (map[string]string, bool, error) {
 	data, err := os.ReadFile(r.file(env, project, service, AppliedFile))
@@ -303,6 +334,18 @@ func envValue(v string) string {
 		return v
 	}
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "\r", `\r`, "\n", `\n`).Replace(v) + `"`
+}
+
+// plainValue undoes envValue.
+func plainValue(v string) string {
+	if len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
+		return v
+	}
+	plain := strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\$`, `$`, `\r`, "\r", `\n`, "\n").Replace(v[1 : len(v)-1])
+	if envValue(plain) != v {
+		return v // written like this in urbex.yaml
+	}
+	return plain
 }
 
 func renderApplied(vars map[string]string) string {

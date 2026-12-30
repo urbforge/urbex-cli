@@ -481,6 +481,9 @@ func (o *Orchestrator) Deploy(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
+	// Apply brings the changes of urbex.yaml's env, deploy doesn't: a
+	// rollback must change the version alone.
+	repo.KeepVariables = true
 	if opts.App != "" || opts.Update {
 		return o.deployImages(ctx, opts, repo, allocations)
 	}
@@ -505,7 +508,7 @@ func (o *Orchestrator) Deploy(ctx context.Context, opts Options) error {
 	if err := o.refresh(ctx, opts); err != nil {
 		return err
 	}
-	target, err := o.linkedTarget(ctx, opts.Env, repo)
+	target, err := o.deployTarget(ctx, opts.Env, repo)
 	if err != nil {
 		return err
 	}
@@ -516,7 +519,7 @@ func (o *Orchestrator) Deploy(ctx context.Context, opts Options) error {
 	if err := o.Rollout.WriteEnv(target, repo); err != nil {
 		return err
 	}
-	o.printEnvChanges(opts.Env, changes, false)
+	o.printEnvPending(opts.Env, changes)
 	before, err := o.versions(repo, opts.Env)
 	if err != nil {
 		return err
@@ -546,7 +549,7 @@ func (o *Orchestrator) followMain(ctx context.Context, opts Options, repo envrep
 	if err := o.refresh(ctx, opts); err != nil {
 		return err
 	}
-	target, err := o.linkedTarget(ctx, opts.Env, repo)
+	target, err := o.deployTarget(ctx, opts.Env, repo)
 	if err != nil {
 		return err
 	}
@@ -557,7 +560,7 @@ func (o *Orchestrator) followMain(ctx context.Context, opts Options, repo envrep
 	if err := o.Rollout.WriteEnv(target, repo); err != nil {
 		return err
 	}
-	o.printEnvChanges(opts.Env, changes, false)
+	o.printEnvPending(opts.Env, changes)
 	current, err := o.versions(repo, opts.Env)
 	if err != nil {
 		return err
@@ -675,7 +678,7 @@ func (o *Orchestrator) deployImages(ctx context.Context, opts Options, repo envr
 	if err := o.refresh(ctx, opts); err != nil {
 		return err
 	}
-	target, err := o.linkedTarget(ctx, opts.Env, repo)
+	target, err := o.deployTarget(ctx, opts.Env, repo)
 	if err != nil {
 		return err
 	}
@@ -718,7 +721,7 @@ func (o *Orchestrator) deployImages(ctx context.Context, opts Options, repo envr
 	if err := o.Rollout.WriteEnv(target, repo); err != nil {
 		return err
 	}
-	o.printEnvChanges(opts.Env, changes, false)
+	o.printEnvPending(opts.Env, changes)
 	verb := "update"
 	if opts.Version != "" {
 		verb = "deploy " + opts.Version + " of " + opts.App + " to"

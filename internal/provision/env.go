@@ -23,6 +23,39 @@ func (o *Orchestrator) envChanges(env string, repo envrepo.Repo) ([]envrepo.EnvC
 	return changes, nil
 }
 
+// describe is what changes in the variables that follow urbex.yaml.
+func describe(c envrepo.EnvChange) string {
+	var parts []string
+	for _, p := range []struct {
+		what  string
+		names []string
+	}{{"added", c.Added}, {"changed", c.Changed}, {"removed", c.Removed}} {
+		if len(p.names) > 0 {
+			parts = append(parts, p.what+" "+strings.Join(p.names, ", "))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// printEnvPending names the changes of env in urbex.yaml that a deploy
+// leaves out: only apply brings them.
+func (o *Orchestrator) printEnvPending(env string, changes []envrepo.EnvChange) {
+	printed := false
+	for _, c := range changes {
+		if !c.Restarts() {
+			continue
+		}
+		if !printed {
+			fmt.Fprintf(o.Out, "env in urbex.yaml has changes not applied to %s (%s); deploy leaves the variables as they are:\n", o.Manifest.Project, env)
+			printed = true
+		}
+		fmt.Fprintf(o.Out, "  %s: %s\n", c.Service, describe(c))
+	}
+	if printed {
+		fmt.Fprintf(o.Out, "To bring them: 'urbex plan %s', then 'urbex apply %s'.\n", env, env)
+	}
+}
+
 // printEnvChanges prints the changes, names only: values may be private
 // even when they are not secrets.
 func (o *Orchestrator) printEnvChanges(env string, changes []envrepo.EnvChange, planned bool) {
@@ -36,20 +69,12 @@ func (o *Orchestrator) printEnvChanges(env string, changes []envrepo.EnvChange, 
 		fmt.Fprintf(o.Out, "  "+format+"\n", args...)
 	}
 	for _, c := range changes {
+		what := describe(c)
 		if c.New {
 			if planned && len(c.Added) > 0 {
 				line("%s: new, with %s", c.Service, strings.Join(c.Added, ", "))
 			}
 			continue
-		}
-		var parts []string
-		for _, p := range []struct {
-			what  string
-			names []string
-		}{{"added", c.Added}, {"changed", c.Changed}, {"removed", c.Removed}} {
-			if len(p.names) > 0 {
-				parts = append(parts, p.what+" "+strings.Join(p.names, ", "))
-			}
 		}
 		file := path.Join(envrepo.ServiceDir(env, o.Manifest.Project, c.Service), envrepo.ConfigFile)
 		if c.Restarts() {
@@ -57,7 +82,7 @@ func (o *Orchestrator) printEnvChanges(env string, changes []envrepo.EnvChange, 
 			if planned {
 				restarts = "apply restarts it"
 			}
-			line("%s: %s - %s", c.Service, strings.Join(parts, "; "), restarts)
+			line("%s: %s - %s", c.Service, what, restarts)
 		}
 		if len(c.Unsure) > 0 {
 			line("%s: %s: new in urbex.yaml, or deleted by hand from %s - urbex can't tell, and adds it. To do without it, remove it from urbex.yaml", c.Service, strings.Join(c.Unsure, ", "), file)

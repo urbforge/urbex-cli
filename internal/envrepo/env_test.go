@@ -252,4 +252,9 @@ func TestEnvChange_SecretsReferencesAndOddLines(t *testing.T) {
 	g := envFixture{t, Repo{Path: t.TempDir()}}
 	g.apply(m{"A": "one\ntwo $x"})
 	g.expect(g.apply(m{"A": "one\ntwo $x"}), "", `A="one\ntwo \$x"`)
+	for _, v := range []string{"", "x", `"quoted"`, `"a\nb"`, "a\nb", "a\r\nb \\ \" $x \\n", `"`} {
+		if got := plainValue(envValue(v)); got != v && envValue(got) != envValue(v) {
+			t.Errorf("plainValue(envValue(%q)) = %q", v, got)
+		}
+	}
 }

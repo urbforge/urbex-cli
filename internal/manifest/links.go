@@ -121,6 +121,17 @@ func (m *Manifest) referenceError(svc Service, env, key string, ref Reference) [
 	return []string{where + fmt.Sprintf(", which %s does not export (it exports %s)", ref.App, strings.Join(InterfaceKeys(provider.Interface()), ", "))}
 }
 
+// Resolves reports whether every reference in value is to something svc
+// uses and that exports it.
+func (m *Manifest) Resolves(svc Service, value string) bool {
+	for _, ref := range References(value) {
+		if _, ok := m.service(ref.App); !ok || len(m.referenceError(svc, "", "", ref)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // cycle returns the first cycle of `uses` as a path that starts and ends
 // at the same application, or nil.
 func (m *Manifest) cycle() []string {
