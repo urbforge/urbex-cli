@@ -713,7 +713,7 @@ func (u *Update) FailureSummary() string {
 				out = strings.TrimSpace(l.Stdout)
 			}
 			out = htmlTag.ReplaceAllString(out, "")
-			const max = 2000
+			const max = 4000 // room for the release Action's builds, with the end of their logs
 			if len(out) > max {
 				out = "..." + out[len(out)-max:]
 			}

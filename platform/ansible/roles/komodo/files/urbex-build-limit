@@ -1,0 +1,13 @@
+#!/bin/sh
+# Managed by urbex bootstrap (role komodo). Gives the image builds
+# (urbexbuild.slice) this machine's memory less 768 MiB, kept for Komodo,
+# its database, Periphery, Docker and the telemetry agent - at least half
+# of it on a small machine. Runs at boot and at each bootstrap: after
+# changing the LXC's memory, `systemctl restart urbex-build-limit`.
+# urbforge/urbex-cli#226.
+set -eu
+total=$(awk '/^MemTotal:/ {print int($2 / 1024)}' "${MEMINFO:-/proc/meminfo}")
+limit=$((total - 768))
+[ "$limit" -ge $((total / 2)) ] || limit=$((total / 2))
+systemctl set-property --runtime urbexbuild.slice "MemoryMax=${limit}M"
+echo "builds may use ${limit} MiB of ${total} MiB"

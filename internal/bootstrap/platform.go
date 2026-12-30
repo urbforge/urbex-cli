@@ -14,7 +14,6 @@ import (
 	"github.com/urbforge/urbex-cli/internal/platform"
 	"github.com/urbforge/urbex-cli/internal/secrets"
 	"github.com/urbforge/urbex-cli/internal/technitium"
-	platformassets "github.com/urbforge/urbex-cli/platform"
 )
 
 // Fixed names of what bootstrap sets up inside Gitea and Komodo.
@@ -57,6 +56,12 @@ func GraphVariable(project, env string) string {
 // exports that only its tests need, then what drives it from Komodo.
 func ReconcileScript() (string, error) {
 	return komodoScript("komodo/reconcile_logic.ts", "komodo/reconcile.ts")
+}
+
+// ReleaseScript is the release Action's code: how it reports a build,
+// then what drives the builds from Komodo.
+func ReleaseScript() (string, error) {
+	return komodoScript("komodo/release_logic.ts", "komodo/release.ts")
 }
 
 // Scopes of the Gitea token bootstrap creates, used by the CLI and by
@@ -382,11 +387,11 @@ func (o *Orchestrator) setupPlatform(ctx context.Context, clients Clients, gitop
 			return err
 		}
 	}
-	script, err := platformassets.Komodo.ReadFile("komodo/release.ts")
+	script, err := ReleaseScript()
 	if err != nil {
 		return err
 	}
-	if err := k.EnsureAction(ctx, ReleaseAction, komodo.ActionConfig{FileContents: string(script), WebhookEnabled: true}); err != nil {
+	if err := k.EnsureAction(ctx, ReleaseAction, komodo.ActionConfig{FileContents: script, WebhookEnabled: true}); err != nil {
 		return err
 	}
 	reconcile, err := ReconcileScript()

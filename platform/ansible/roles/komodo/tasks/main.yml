@@ -11,6 +11,33 @@
     # to Prometheus (urbforge/urbex-cli#124).
     - /etc/komodo/metrics
 
+# The builds' memory limit (urbforge/urbex-cli#226): without one, a build
+# that needs more than this LXC has stalls it whole, Komodo included. The
+# release Action runs every build in urbexbuild.slice; the service sizes
+# the slice from the LXC's memory, at boot and here.
+- name: Install the script that limits the builds' memory
+  copy:
+    src: urbex-build-limit
+    dest: /usr/local/sbin/urbex-build-limit
+    mode: "0755"
+
+- name: Install the units of the builds' memory limit
+  copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: "0644"
+  loop:
+    - urbexbuild.slice
+    - urbex-build-limit.service
+
+- name: Limit the builds' memory
+  systemd:
+    name: urbex-build-limit
+    enabled: true
+    state: restarted # reads the LXC's memory again
+    daemon_reload: true
+  changed_when: false
+
 # Holds the Komodo admin/DB/JWT/webhook secrets, taken from the
 # environment of the machine running urbex bootstrap - never from a file
 # in the GitOps repo.

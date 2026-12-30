@@ -1,0 +1,14 @@
+# Managed by urbex bootstrap (role komodo).
+[Unit]
+Description=Limit the memory of Urbex's image builds
+Requires=urbexbuild.slice
+After=urbexbuild.slice
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/urbex-build-limit
+
+[Install]
+WantedBy=multi-user.target
