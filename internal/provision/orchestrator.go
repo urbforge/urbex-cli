@@ -193,6 +193,11 @@ func (o *Orchestrator) Plan(ctx context.Context, opts Options) error {
 	if err := o.Runner.Run(ctx, runner.Command{Dir: tfDir, Name: "terraform", Args: []string{"plan"}, Env: env}); err != nil {
 		return fmt.Errorf("terraform plan: %w", err)
 	}
+	changes, err := o.envChanges(opts.Env, envrepo.Repo{Path: opts.GitOpsRepoPath})
+	if err != nil {
+		return err
+	}
+	o.printEnvChanges(opts.Env, changes, true)
 	return nil
 }
 
@@ -326,9 +331,14 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	target.FileBackups = o.fileBackups(opts.Env)
+	changes, err := o.envChanges(opts.Env, repo)
+	if err != nil {
+		return err
+	}
 	if err := o.Rollout.SetupEnv(ctx, target, repo); err != nil {
 		return err
 	}
+	o.printEnvChanges(opts.Env, changes, false)
 	if err := o.pinImages(ctx, repo, opts.Env); err != nil {
 		return err
 	}
@@ -471,6 +481,9 @@ func (o *Orchestrator) Deploy(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
+	// Apply brings the changes of urbex.yaml's env, deploy doesn't: a
+	// rollback must change the version alone.
+	repo.KeepVariables = true
 	if opts.App != "" || opts.Update {
 		return o.deployImages(ctx, opts, repo, allocations)
 	}
@@ -495,13 +508,18 @@ func (o *Orchestrator) Deploy(ctx context.Context, opts Options) error {
 	if err := o.refresh(ctx, opts); err != nil {
 		return err
 	}
-	target, err := o.linkedTarget(ctx, opts.Env, repo)
+	target, err := o.deployTarget(ctx, opts.Env, repo)
+	if err != nil {
+		return err
+	}
+	changes, err := o.envChanges(opts.Env, repo)
 	if err != nil {
 		return err
 	}
 	if err := o.Rollout.WriteEnv(target, repo); err != nil {
 		return err
 	}
+	o.printEnvPending(opts.Env, changes)
 	before, err := o.versions(repo, opts.Env)
 	if err != nil {
 		return err
@@ -531,13 +549,18 @@ func (o *Orchestrator) followMain(ctx context.Context, opts Options, repo envrep
 	if err := o.refresh(ctx, opts); err != nil {
 		return err
 	}
-	target, err := o.linkedTarget(ctx, opts.Env, repo)
+	target, err := o.deployTarget(ctx, opts.Env, repo)
+	if err != nil {
+		return err
+	}
+	changes, err := o.envChanges(opts.Env, repo)
 	if err != nil {
 		return err
 	}
 	if err := o.Rollout.WriteEnv(target, repo); err != nil {
 		return err
 	}
+	o.printEnvPending(opts.Env, changes)
 	current, err := o.versions(repo, opts.Env)
 	if err != nil {
 		return err
@@ -655,11 +678,8 @@ func (o *Orchestrator) deployImages(ctx context.Context, opts Options, repo envr
 	if err := o.refresh(ctx, opts); err != nil {
 		return err
 	}
-	target, err := o.linkedTarget(ctx, opts.Env, repo)
+	target, err := o.deployTarget(ctx, opts.Env, repo)
 	if err != nil {
-		return err
-	}
-	if err := o.Rollout.WriteEnv(target, repo); err != nil {
 		return err
 	}
 	var changed []manifest.Service
@@ -693,6 +713,15 @@ func (o *Orchestrator) deployImages(ctx context.Context, opts Options, repo envr
 	if len(changed) == 0 {
 		return nil
 	}
+	// Only now: with nothing to update, nothing is pushed either.
+	changes, err := o.envChanges(opts.Env, repo)
+	if err != nil {
+		return err
+	}
+	if err := o.Rollout.WriteEnv(target, repo); err != nil {
+		return err
+	}
+	o.printEnvPending(opts.Env, changes)
 	verb := "update"
 	if opts.Version != "" {
 		verb = "deploy " + opts.Version + " of " + opts.App + " to"

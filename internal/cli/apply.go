@@ -35,7 +35,9 @@ the Komodo Periphery agent, and sops on each service's LXC, and sets up:
 Staging follows main: apply builds main's head and deploys it, and every
 later push to main is deployed there too. Production starts empty until
 'urbex promote' (or 'urbex deploy prod') gives it a release.
-Re-applying an environment that runs something redeploys it.
+Re-applying an environment that runs something redeploys it, with the
+variables added, changed or removed in urbex.yaml's env since; a value
+edited by hand in the environment's config.env is kept, and named.
 
 It also keeps the environment's Keycloak realm (<project>-<env>): the
 roles the services declare, a client per frontend and, in staging, a
