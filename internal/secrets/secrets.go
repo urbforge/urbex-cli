@@ -228,8 +228,19 @@ func ValidKey(key string) bool {
 	return true
 }
 
+// QuotedPrefix starts the value of a secret with several lines as it is in
+// the file, followed by the value in double quotes, on one line: every
+// other secret is read as it is, quotes included. The compose wrapper
+// (sops-tools) passes them to Compose apart.
+const QuotedPrefix = "urbex-quoted:"
+
+var (
+	quote   = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "\r", `\r`, "\n", `\n`)
+	unquote = strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\$`, `$`, `\r`, "\r", `\n`, "\n")
+)
+
 // parseDotenv reads KEY=value lines, skipping blanks and comments. Values
-// are taken verbatim: urbex writes them unquoted, on one line.
+// are taken verbatim, but for those after QuotedPrefix.
 func parseDotenv(data []byte) map[string]string {
 	values := map[string]string{}
 	for _, line := range strings.Split(string(data), "\n") {
@@ -240,6 +251,9 @@ func parseDotenv(data []byte) map[string]string {
 		key, value, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
+		}
+		if quoted, ok := strings.CutPrefix(value, QuotedPrefix); ok && len(quoted) > 1 {
+			value = unquote.Replace(quoted[1 : len(quoted)-1])
 		}
 		values[key] = value
 	}
@@ -254,7 +268,11 @@ func formatDotenv(values map[string]string) []byte {
 	sort.Strings(keys)
 	var b strings.Builder
 	for _, k := range keys {
-		b.WriteString(k + "=" + values[k] + "\n")
+		v := values[k]
+		if strings.ContainsAny(v, "\r\n") || strings.HasPrefix(v, QuotedPrefix) {
+			v = QuotedPrefix + `"` + quote.Replace(v) + `"`
+		}
+		b.WriteString(k + "=" + v + "\n")
 	}
 	return []byte(b.String())
 }

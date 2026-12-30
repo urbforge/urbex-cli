@@ -58,6 +58,11 @@ const (
 	// does the same for the generated ones.
 	SecretsEnvVar          = "URBEX_SECRETS_FILE"
 	GeneratedSecretsEnvVar = "URBEX_GENERATED_SECRETS_FILE"
+	// The secrets with several lines, which the raw format can't hold,
+	// are in files of their own (secrets.QuotedPrefix), read in the
+	// default one.
+	SecretLinesEnvVar          = "URBEX_SECRETS_LINES_FILE"
+	GeneratedSecretLinesEnvVar = "URBEX_GENERATED_SECRETS_LINES_FILE"
 
 	// WaitImage runs a Stack's wait for what its application uses: it has
 	// pg_isready and a busybox with wget.
@@ -156,6 +161,14 @@ func (r Repo) WriteService(env, project string, svc manifest.Service, image stri
 			return err
 		}
 	}
+	// A deploy leaves the values as the last apply left them, and with
+	// them the format the secrets are read in.
+	raw := !r.KeepVariables
+	if !raw {
+		if raw, err = r.LiteralSecrets(env, project, svc.Name); err != nil {
+			return err
+		}
+	}
 	defaultsPath := filepath.Join(dir, DefaultsFile)
 	defaults, err := r.defaults(env, project, svc)
 	if err != nil {
@@ -168,11 +181,11 @@ func (r Repo) WriteService(env, project string, svc manifest.Service, image stri
 	} else if err := os.Remove(defaultsPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, ComposeFile), []byte(renderCompose(env, project, svc, image, links, defaults != nil)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ComposeFile), []byte(renderCompose(env, project, svc, image, links, defaults != nil, raw)), 0o644); err != nil {
 		return err
 	}
 	if links != nil {
-		if err := os.WriteFile(filepath.Join(dir, GeneratedFile), []byte(renderGenerated(links.Env)), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, GeneratedFile), []byte(renderGenerated(links.Env, raw)), 0o644); err != nil {
 			return err
 		}
 		if err := ensureGeneratedSecrets(filepath.Join(dir, GeneratedSecretsFile)); err != nil {
@@ -187,6 +200,17 @@ func (r Repo) WriteService(env, project string, svc manifest.Service, image stri
 		return writeVersionFile(versionPath, VersionFileState{Track: true})
 	}
 	return nil
+}
+
+// LiteralSecrets reports whether the service gets its secrets as they are:
+// true once an apply with this version, or a newer one, has written its
+// compose file, and for a service that has none yet.
+func (r Repo) LiteralSecrets(env, project, service string) (bool, error) {
+	data, err := os.ReadFile(r.file(env, project, service, ComposeFile))
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	return strings.Contains(string(data), rawFormat), err
 }
 
 // VersionFileState is what a service's version.env says.
@@ -338,7 +362,7 @@ func JavaMaxRAM(mb int) int {
 // secrets are left to deploy time: VERSION comes from version.env, which
 // Komodo passes to compose as an --env-file, and the decrypted secrets
 // file from SecretsEnvVar (absent, and then skipped, without secrets).
-func renderCompose(env, project string, svc manifest.Service, image string, links *Links, defaults bool) string {
+func renderCompose(env, project string, svc manifest.Service, image string, links *Links, defaults, raw bool) string {
 	if svc.IsWeb() {
 		return renderWebCompose(env, project, image)
 	}
@@ -356,7 +380,7 @@ func renderCompose(env, project string, svc manifest.Service, image string, link
 		b.WriteString("      wait:\n")
 		b.WriteString("        condition: service_completed_successfully\n")
 	}
-	writeEnvFiles(&b, links != nil, defaults)
+	writeEnvFiles(&b, links != nil, defaults, raw)
 	// An application from a published image reads its own variables: it
 	// gets no PORT, and publishes its port only if it declares one.
 	vars := map[string]string{}
@@ -451,7 +475,7 @@ func renderCompose(env, project string, svc manifest.Service, image string, link
 		b.WriteString("      retries: 30\n")
 	}
 	if links != nil && len(links.Waits) > 0 {
-		writeWait(&b, links)
+		writeWait(&b, links, raw)
 	}
 	if len(svc.Joiners) > 0 {
 		writeNet(&b, project, env, svc)
@@ -605,6 +629,7 @@ func renderConfig(vars map[string]string) string {
 	b.WriteString(configHeader)
 	b.WriteString("# KEY=value lines. urbex apply brings the changes of env in urbex.yaml\n")
 	b.WriteString("# here; a value edited here is kept instead. Push: Komodo redeploys.\n")
+	b.WriteString("# To write a value with $ or \" #\" here, put it in single quotes.\n")
 	b.WriteString("# Secrets go in " + SecretsFile + " (urbex secret set).\n")
 	keys := make([]string, 0, len(vars))
 	for k := range vars {
@@ -764,18 +789,26 @@ type Wait struct {
 
 // writeEnvFiles lists the files compose loads, later ones winning: urbex's
 // defaults, the user's, then the generated ones.
-func writeEnvFiles(b *strings.Builder, generated, defaults bool) {
+// raw is how the secrets are read: see LiteralSecrets.
+func writeEnvFiles(b *strings.Builder, generated, defaults, raw bool) {
+	secretFiles := func(variable, file, linesVariable, linesFile string) {
+		b.WriteString("      - path: ${" + variable + ":-" + file + "}\n")
+		b.WriteString("        required: false\n")
+		if raw {
+			b.WriteString(rawFormat)
+			b.WriteString("      - path: ${" + linesVariable + ":-" + linesFile + "}\n")
+			b.WriteString("        required: false\n")
+		}
+	}
 	b.WriteString("    env_file:\n")
 	if defaults {
 		b.WriteString("      - " + DefaultsFile + "\n")
 	}
 	b.WriteString("      - " + ConfigFile + "\n")
-	b.WriteString("      - path: ${" + SecretsEnvVar + ":-secrets.env}\n")
-	b.WriteString("        required: false\n")
+	secretFiles(SecretsEnvVar, "secrets.env", SecretLinesEnvVar, "secrets.lines.env")
 	if generated {
 		b.WriteString("      - " + GeneratedFile + "\n")
-		b.WriteString("      - path: ${" + GeneratedSecretsEnvVar + ":-urbex.secrets.env}\n")
-		b.WriteString("        required: false\n")
+		secretFiles(GeneratedSecretsEnvVar, "urbex.secrets.env", GeneratedSecretLinesEnvVar, "urbex.secrets.lines.env")
 	}
 }
 
@@ -784,7 +817,7 @@ func writeEnvFiles(b *strings.Builder, generated, defaults bool) {
 // start), and the Stack ignores it once done (ignore_services). It lives
 // in the Stack, so it holds for every way the Stack is deployed, the
 // push of the GitOps repo included.
-func writeWait(b *strings.Builder, l *Links) {
+func writeWait(b *strings.Builder, l *Links, raw bool) {
 	b.WriteString("\n  # Holds the application back until what it uses answers; see\n")
 	b.WriteString("  # docs/decisions/0028-application-model.md (Order between stacks).\n")
 	b.WriteString("  wait:\n")
@@ -793,7 +826,7 @@ func writeWait(b *strings.Builder, l *Links) {
 	for _, w := range l.Waits {
 		if w.PasswordVar != "" {
 			// The password it logs in with.
-			writeEnvFiles(b, true, false)
+			writeEnvFiles(b, true, false, raw)
 			break
 		}
 	}
@@ -872,7 +905,7 @@ func configVars(vars map[string]string) map[string]string {
 	return out
 }
 
-func renderGenerated(vars map[string]string) string {
+func renderGenerated(vars map[string]string, quote bool) string {
 	var b strings.Builder
 	b.WriteString("# Generated by urbex apply - do not edit: it is rewritten by every apply.\n")
 	b.WriteString("# It holds what urbex works out for this application (connection\n")
@@ -883,7 +916,11 @@ func renderGenerated(vars map[string]string) string {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		b.WriteString(k + "=" + vars[k] + "\n")
+		v := vars[k]
+		if quote {
+			v = envValue(v)
+		}
+		b.WriteString(k + "=" + v + "\n")
 	}
 	return b.String()
 }

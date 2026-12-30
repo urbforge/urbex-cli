@@ -599,6 +599,34 @@ step env "variables added, changed and removed in urbex.yaml reach the service; 
   [ "$zone" = JST ] || fail "the service is in $zone, want the platform'"'"'s JST"
   echo "ok: the container follows urbex.yaml, and keeps what was edited by hand"'
 
+step literal "values with \$, #, quotes, backslashes and several lines reach the container as they are, from urbex.yaml and as secrets (urbforge/urbex-cli#244)" '
+  get() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q root@$NET.210 "docker exec hello-api-staging-app-1 printenv $1"; }
+  line="pa\$sword \${HOME} \$\$ #1 \"q\" \\ back\\n"
+  lines="$line
+\"second\" \$line #2"
+  export line lines
+  python3 -c "
+import json, os
+s = open(\"urbex.yaml\").read()
+at = \"        GREETING_ENV: staging\n\"
+assert at in s
+new = \"\".join(\"        %s: %s\n\" % (k, json.dumps(os.environ[v])) for k, v in ((\"E2E_LINE\", \"line\"), (\"E2E_LINES\", \"lines\")))
+open(\"/tmp/literal.yaml\", \"w\").write(s.replace(at, at + new))"
+  urbex apply staging --file /tmp/literal.yaml | tee /tmp/literal.log
+  grep -q "api: added E2E_LINE, E2E_LINES - it restarts" /tmp/literal.log || fail "apply should name the added variables"
+  [ "$(get E2E_LINE)" = "$line" ] || fail "E2E_LINE is $(get E2E_LINE), want $line"
+  [ "$(get E2E_LINES)" = "$lines" ] || fail "E2E_LINES is $(get E2E_LINES), want $lines"
+  printf %s "$line" | urbex secret set staging api E2E_SECRET_LINE
+  printf %s "$lines" | urbex secret set staging api E2E_SECRET_LINES
+  for _ in $(seq 1 45); do [ "$(get E2E_SECRET_LINES)" = "$lines" ] && break; sleep 2; done
+  [ "$(get E2E_SECRET_LINE)" = "$line" ] || fail "E2E_SECRET_LINE is $(get E2E_SECRET_LINE), want $line"
+  [ "$(get E2E_SECRET_LINES)" = "$lines" ] || fail "E2E_SECRET_LINES is $(get E2E_SECRET_LINES), want $lines"
+  urbex secret unset staging api E2E_SECRET_LINE
+  urbex secret unset staging api E2E_SECRET_LINES
+  urbex apply staging
+  if get E2E_LINE; then fail "E2E_LINE is still there"; fi
+  echo "ok: the container has every value as it was set"'
+
 step pushes "pushes in a row, and secrets set in a row: the last values run, no run of the Procedure fails" '
   cd /work/gitops
   git pull -q "$(gitops_remote)" main 2>/dev/null

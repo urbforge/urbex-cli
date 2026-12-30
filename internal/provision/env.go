@@ -1,18 +1,22 @@
 package provision
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/urbforge/urbex-cli/internal/envrepo"
 	"github.com/urbforge/urbex-cli/internal/platform"
+	"github.com/urbforge/urbex-cli/internal/secrets"
 )
 
 // envChanges is what writing the environment's folder does to the
 // variables of each service (urbforge/urbex-cli#230): plan and apply
 // both read it, so that plan says what apply does.
-func (o *Orchestrator) envChanges(env string, repo envrepo.Repo) ([]envrepo.EnvChange, error) {
+func (o *Orchestrator) envChanges(ctx context.Context, env string, repo envrepo.Repo) ([]envrepo.EnvChange, error) {
 	repo.Timezone = o.Config.Timezone
 	var changes []envrepo.EnvChange
 	for _, svc := range o.Manifest.Deployables() {
@@ -20,9 +24,56 @@ func (o *Orchestrator) envChanges(env string, repo envrepo.Repo) ([]envrepo.EnvC
 		if err != nil {
 			return nil, fmt.Errorf("comparing the variables of %s with urbex.yaml: %w", svc.Name, err)
 		}
+		if err := o.literalSecrets(ctx, env, repo, &c); err != nil {
+			return nil, err
+		}
 		changes = append(changes, c)
 	}
 	return changes, nil
+}
+
+// literalSecrets fills in the secrets of c's service that this apply
+// changes (urbforge/urbex-cli#244): until its compose file has them read
+// as they are, Compose expands or cuts some. A name with a space, which
+// only an edit with sops can give, stops: the deploy would fail.
+func (o *Orchestrator) literalSecrets(ctx context.Context, env string, repo envrepo.Repo, c *envrepo.EnvChange) error {
+	literal, err := repo.LiteralSecrets(env, o.Manifest.Project, c.Service)
+	if err != nil || repo.KeepVariables {
+		return err
+	}
+	for _, file := range []string{
+		repo.SecretsPath(env, o.Manifest.Project, c.Service),
+		repo.GeneratedSecretsPath(env, o.Manifest.Project, c.Service),
+	} {
+		keys, err := secrets.Keys(file)
+		if err != nil {
+			return err
+		}
+		for _, k := range keys {
+			if strings.ContainsAny(strings.TrimSpace(k), " \t") || strings.TrimRight(k, " \t") != k {
+				return fmt.Errorf("%s has a secret named %q: write its line as KEY=value, with no spaces around the name and no export (sops %s)", file, k, file)
+			}
+		}
+		if literal || len(keys) == 0 {
+			continue
+		}
+		store, err := o.secretStore()
+		if err != nil {
+			c.SecretsUnread = err
+			return nil
+		}
+		values, err := store.Read(ctx, file)
+		if err != nil {
+			c.SecretsUnread = err
+			return nil
+		}
+		for _, k := range slices.Sorted(maps.Keys(values)) {
+			if envrepo.ComposeChanges(values[k]) {
+				c.LiteralSecrets = append(c.LiteralSecrets, k)
+			}
+		}
+	}
+	return nil
 }
 
 // describe is what changes in the variables that follow urbex.yaml.
@@ -31,7 +82,7 @@ func describe(c envrepo.EnvChange) string {
 	for _, p := range []struct {
 		what  string
 		names []string
-	}{{"added", c.Added}, {"changed", c.Changed}, {"removed", c.Removed}} {
+	}{{"added", c.Added}, {"changed", c.Changed}, {"removed", c.Removed}, {"secrets that arrive as they are", c.LiteralSecrets}} {
 		if len(p.names) > 0 {
 			parts = append(parts, p.what+" "+strings.Join(p.names, ", "))
 		}
@@ -95,6 +146,15 @@ func (o *Orchestrator) printEnvChanges(env string, changes []envrepo.EnvChange, 
 				restarts = "apply restarts it"
 			}
 			line("%s: %s - %s", c.Service, what, restarts)
+		}
+		if names := slices.Concat(c.Literal, c.LiteralSecrets); len(names) > 0 {
+			line("%s: %s: until now Compose changed the value (it expands $, cuts at \" #\", removes quotes); from this apply the service gets it exactly as it is set. If it was written with quotes, $$ or \\$ to work around that, set it again without", c.Service, strings.Join(names, ", "))
+		}
+		if c.SecretsUnread != nil {
+			line("%s: its secrets can't be read here (%v): one with $, \" #\" or quotes, which Compose changed until now, arrives as it is from this apply", c.Service, c.SecretsUnread)
+		}
+		if len(c.Expanded) > 0 {
+			line("%s: %s: written in %s so that Compose expands or cuts the value ($ or \" #\"). If the service must get it as it is, put it in single quotes there", c.Service, strings.Join(c.Expanded, ", "), file)
 		}
 		if len(c.Unsure) > 0 {
 			line("%s: %s: new in urbex.yaml, or deleted by hand from %s - urbex can't tell, and adds it. To do without it, remove it from urbex.yaml", c.Service, strings.Join(c.Unsure, ", "), file)

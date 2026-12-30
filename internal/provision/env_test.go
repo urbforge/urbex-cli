@@ -182,3 +182,68 @@ func TestPlanApplyDeploy_NameTheTimezone(t *testing.T) {
 		t.Errorf("a second apply has nothing to say:\n%s", out)
 	}
 }
+
+// The first apply after an older urbex says which secrets and variables
+// arrive differently, by name; the next one has nothing to say
+// (urbforge/urbex-cli#244).
+func TestPlanAndApply_NameWhatComposeChanged(t *testing.T) {
+	dir := t.TempDir()
+	m := validManifest()
+	name := m.Services[0].Name
+	m.Services[0].Env = map[string]map[string]string{"prod": {"A": "val$1", "B": "val$x"}}
+	o, _, _, out, _ := newOrchestrator(m)
+	service := filepath.Join(dir, "environments", "prod", m.Project, name)
+	secretsFile := filepath.Join(service, "secrets.sops.env")
+	store := memStore{}
+	o.Secrets = store
+	opts := Options{Env: "prod", GitOpsRepoPath: dir}
+	run := func(f func(context.Context, Options) error) string {
+		t.Helper()
+		out.Reset()
+		if err := f(context.Background(), opts); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(regexp.MustCompile(`(?m)^  `+name+`: .*$`).FindAllString(out.String(), -1), "\n")
+	}
+	run(o.Apply)
+	// As an older urbex left it.
+	for _, file := range []string{"config.env", "urbex.applied.env"} {
+		data, err := os.ReadFile(filepath.Join(service, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(service, file), []byte(strings.Replace(string(data), `"val\$x"`, "val$x", 1)), 0o644)
+	}
+	compose := filepath.Join(service, "compose.yaml")
+	data, _ := os.ReadFile(compose)
+	os.WriteFile(compose, []byte(strings.ReplaceAll(string(data), "        format: raw\n", "")), 0o644)
+	if err := store.Write(context.Background(), secretsFile, map[string]string{"CUT": "val #1", "QUOTED": `"val"`, "PLAIN": "val"}); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(secretsFile, []byte("CUT=ENC[]\nQUOTED=ENC[]\nPLAIN=ENC[]\nsops_version=3\n"), 0o644)
+
+	planned := run(o.Plan)
+	for _, want := range []string{
+		"changed B; secrets that arrive as they are CUT, QUOTED - apply restarts it",
+		"B, CUT, QUOTED: until now Compose changed the value",
+	} {
+		if !strings.Contains(planned, want) {
+			t.Errorf("plan lacks %q:\n%s", want, planned)
+		}
+	}
+	if regexp.MustCompile(`val\b`).MatchString(planned) {
+		t.Errorf("a value was printed:\n%s", planned)
+	}
+	if applied := run(o.Apply); strings.ReplaceAll(planned, "apply restarts it", "it restarts") != applied {
+		t.Errorf("plan:\n%s\napply:\n%s", planned, applied)
+	}
+	if again := run(o.Plan); again != "" {
+		t.Errorf("after the apply nothing is left to say:\n%s", again)
+	}
+
+	// An edit with sops that Compose would refuse.
+	os.WriteFile(secretsFile, []byte("export CUT=ENC[]\nsops_version=3\n"), 0o644)
+	if err := o.Plan(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "export CUT") {
+		t.Errorf("a name with a space must stop the plan, got %v", err)
+	}
+}
