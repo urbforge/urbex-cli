@@ -433,7 +433,7 @@ func (m *Manifest) SingleEnvironment() bool { return !m.HasEnvironment("staging"
 
 // Unsupported returns what the manifest declares that the schema accepts
 // but urbex doesn't act on yet - refused rather than ignored - what the
-// links between applications get wrong, what an
+// links between applications get wrong, names used twice, what an
 // application from an image can't do without a port, and volumes that
 // would be mounted twice.
 func (m *Manifest) Unsupported() []string {
@@ -464,9 +464,28 @@ func (m *Manifest) Unsupported() []string {
 			out = append(out, svc.vmErrors()...)
 		}
 	}
+	out = append(out, m.nameErrors()...)
 	out = append(out, m.groupErrors()...)
 	out = append(out, m.networkErrors()...)
 	return append(out, m.linkErrors()...)
+}
+
+// nameErrors are the names more than one application has: its machine,
+// folder, image and Stack are named after it, so one would take the
+// other's place. A web frontend is deployed as the service "web".
+func (m *Manifest) nameErrors() []string {
+	var out []string
+	count := map[string]int{}
+	for _, svc := range m.Services {
+		count[svc.Name]++
+		if count[svc.Name] == 2 {
+			out = append(out, fmt.Sprintf("services %s: the name is used more than once: give each service its own", svc.Name))
+		}
+	}
+	if m.Frontend != nil && m.Frontend.Type == "web" && count[WebService] > 0 {
+		out = append(out, fmt.Sprintf("services %s: the web frontend is deployed under this name: rename the service", WebService))
+	}
+	return out
 }
 
 // Deployables returns what an environment of the project runs: its
@@ -578,7 +597,7 @@ func (m *Manifest) groupErrors() []string {
 			if svc.Port == 0 {
 				continue
 			}
-			if other, ok := ports[svc.Port]; ok {
+			if other, ok := ports[svc.Port]; ok && other != svc.Name {
 				out = append(out, fmt.Sprintf("lxc %s: %s and %s both publish port %d on the same machine", g.Name, other, svc.Name, svc.Port))
 			}
 			ports[svc.Port] = svc.Name
