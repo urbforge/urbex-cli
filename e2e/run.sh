@@ -647,13 +647,34 @@ step pushes "pushes in a row, and secrets set in a row: the last values run, no 
   [ "$failed" = 0 ] || fail "$failed runs of a Procedure failed since bootstrap (urbforge/urbex-cli#213)"
   echo "ok: the last values run, no failed run"'
 
+# The other two pushes land while the first one's build runs: before it
+# starts, or once it has ended, main's head is the second commit for a
+# moment, and building that is right. If the build ended before the third
+# push landed, there was nothing to check: they are made again.
 step superseded "three pushes to main in a row: the last runs, the one in the middle is never built" '
-  shas=""
-  for i in 1 2 3; do push_main "v4-$i"; shas="$shas $(git -C /work/dev rev-parse --short=7 HEAD)"; sleep 1; done
-  set -- $shas
-  expect_http http://$NET.210:8080/ "hello v4-3 from urbex" 300
+  built() { case "$(gitea_api GET "/packages/urbex/container/hello-api/$1")" in *"\"version\""*) ;; *) return 1 ;; esac; }
+  building() { komodo_api read/GetBuildActionState "{\"build\":\"hello-api\"}" | python3 -c "import sys,json;sys.exit(not json.load(sys.stdin)[\"building\"])"; }
+  for try in 1 2 3; do
+    v=v4-$(date +%s)
+    shas=""
+    for i in 1 2 3; do
+      push_main "$v-$i"
+      shas="$shas $(git -C /work/dev rev-parse --short=7 HEAD)"
+      [ "$i" = 1 ] || continue
+      for _ in $(seq 1 120); do building && break; sleep 0.5; done
+      building || fail "the build of main@${shas# } never started"
+    done
+    set -- $shas
+    in_time=true
+    if built "$1"; then in_time=false; fi
+    expect_http http://$NET.210:8080/ "hello $v-3 from urbex" 300
+    if $in_time; then break; fi
+    echo "main@$1 was built before main@$3 was pushed: again"
+  done
+  $in_time || fail "the first build always ended before the third push"
+  expect_image hello-api "$1" 5
   expect_image hello-api "$3" 5
-  case "$(gitea_api GET "/packages/urbex/container/hello-api/$2")" in *"\"version\""*) fail "main@$2 was built, though $3 was already pushed" ;; esac
+  if built "$2"; then fail "main@$2 was built, though $3 was pushed while main@$1 was being built"; fi
   echo "ok: no image for main@$2 (urbforge/urbex-cli#236)"'
 
 step pin "pin staging to a release: main no longer moves it; --follow-main resumes" '
