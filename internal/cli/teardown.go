@@ -20,7 +20,7 @@ func newTeardownCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "teardown",
 		Short: "Destroy the platform 'urbex bootstrap' created",
-		Long: `Destroys the base-service LXCs 'urbex bootstrap' created on Proxmox -
+		Long: teardownDeprecation.help(`Destroys the base-service LXCs 'urbex bootstrap' created on Proxmox -
 Gitea, Komodo, Technitium, Keycloak, observability - with their disks,
 and with them everything they hold: every repository and image on Gitea
 (the project repos too, unless they also live elsewhere), Komodo's and
@@ -36,8 +36,9 @@ ones you provided are kept). The GitOps repo's working copy is kept and
 committed locally: it is the only copy left, and 'urbex bootstrap'
 creates a new platform from it and pushes it to the new Gitea.
 
-See docs/reference/cli.md in urbforge/urbex.`,
+See docs/reference/cli.md in urbforge/urbex.`),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			teardownDeprecation.warn(cmd)
 			repoPath, err := resolveGitOpsRepoPath(gitopsRepoPath)
 			if err != nil {
 				return err
