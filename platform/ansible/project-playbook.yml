@@ -103,6 +103,26 @@
       register: urbex_grown
       changed_when: "'is now' in urbex_grown.stdout"
 
+# An application that moved to another machine (urbforge/urbex-cli#250):
+# its containers go from this one. urbex apply has them taken down through
+# Komodo when it can; this finds those it couldn't, and those a move made
+# with an older urbex left - of an application since removed from
+# urbex.yaml, too - by their Compose project, the Stack's name.
+# Its named volumes, folders of the machine, stay.
+- name: Take down the applications that run on another machine
+  hosts: all
+  become: true
+  tasks:
+    - name: Take their containers down
+      ansible.builtin.shell: |
+        [ -n "$(docker ps -aq --filter "label=com.docker.compose.project={{ item }}")" ] || exit 0
+        docker compose -p "{{ item }}" down && echo "taken down"
+      args:
+        executable: /bin/bash
+      loop: "{{ (urbex_stacks_elsewhere | default({}))[inventory_hostname] | default([]) }}"
+      register: urbex_taken_down
+      changed_when: "'taken down' in urbex_taken_down.stdout"
+
 # With --delete-data, the volumes of an application removed from an LXC
 # group (urbforge/urbex-cli#248): urbex apply has taken its containers down
 # and passes the folders. They are emptied, not detached: Proxmox detaches a

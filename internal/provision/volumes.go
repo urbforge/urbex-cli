@@ -775,8 +775,9 @@ func (o *Orchestrator) checkDeleteData(ctx context.Context, opts Options, servic
 // its new machine while its data stays on the old one. Moving it off a
 // machine that goes is refuseReplacingVolumes' case. With deleteData it
 // goes ahead, saying that the old volumes stay where they are until their
-// machine is destroyed.
-func (o *Orchestrator) refuseMovedVolumes(ctx context.Context, env string, allocations map[string]allocation.Entry, existing map[int]bool, deleteData bool) error {
+// machine is destroyed. Those of an application that runs on its new
+// machine already, by machines, were left by an earlier apply.
+func (o *Orchestrator) refuseMovedVolumes(ctx context.Context, env string, machines map[string]string, allocations map[string]allocation.Entry, existing map[int]bool, deleteData bool) error {
 	if o.Volumes == nil {
 		return nil
 	}
@@ -800,7 +801,7 @@ func (o *Orchestrator) refuseMovedVolumes(ctx context.Context, env string, alloc
 				continue
 			}
 			app, volume, _ := strings.Cut(rest, "/")
-			if now, declared := machineOf[app]; declared && now != hostname {
+			if now, declared := machineOf[app]; declared && now != hostname && machines[app] != now {
 				moved = append(moved, fmt.Sprintf("%s/%s (on %s, the application now on %s)", app, volume, hostname, now))
 			}
 		}

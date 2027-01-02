@@ -48,7 +48,7 @@ file's order, whatever order you name them in.
 | `volumes` | `site` |
 | `linked` | the platform; it destroys a `site`, `shop` or `box` an earlier run left |
 | `reconciler`, `reboot`, `reconciler-destroy` | `linked`, then each the one before it |
-| `group` | the platform; it destroys a `site`, `shop` or `box` an earlier run left |
+| `group` | `apply-staging` and `apply-prod`, whose machines take the first two addresses; it destroys a `site`, `shop` or `box` an earlier run left |
 | `network` | the platform; it destroys a `site`, `shop`, `box` or `vpn` an earlier run left |
 | `technitium` | the platform; it stops Technitium for about five minutes, then starts it again |
 | `backups` | the platform, built by a run that has this step (its machines bind the node's share); it switches the file layer on, then off again |
