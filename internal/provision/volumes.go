@@ -730,7 +730,7 @@ func (o *Orchestrator) printNotReady(env string, missing []notReady) bool {
 // checkDeleteData refuses to destroy LXCs with named volumes unless
 // opts.DeleteData says to: their volumes go with them. Shares are never
 // touched.
-func (o *Orchestrator) checkDeleteData(ctx context.Context, opts Options, services []manifest.Service, allocations map[string]allocation.Entry) error {
+func (o *Orchestrator) checkDeleteData(ctx context.Context, opts Options, services []manifest.Service, allocations map[string]allocation.Entry, removed []removedService) error {
 	existing, err := o.existingContainers(ctx)
 	if err != nil {
 		return err
@@ -752,6 +752,11 @@ func (o *Orchestrator) checkDeleteData(ctx context.Context, opts Options, servic
 				name = svc.Name + "/" + name
 			}
 			keeping = append(keeping, name)
+		}
+	}
+	for _, r := range removed {
+		for _, v := range r.volumes {
+			keeping = append(keeping, r.svc.Name+"/"+v.name)
 		}
 	}
 	if len(keeping) == 0 {

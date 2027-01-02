@@ -17,7 +17,8 @@ func newPlanCmd() *cobra.Command {
 (one per service per environment), materializes the Terraform module for
 this project+env into the GitOps repo, and runs 'terraform plan'. Then
 names the variables of each service that apply would add, change or
-remove, and those edited by hand, which it keeps. Does not apply
+remove, and those edited by hand, which it keeps; and the services
+urbex.yaml no longer has, with what apply deletes of each. Does not apply
 anything or run Ansible - see 'urbex apply' for that.
 
 Like apply, it refuses an urbex.yaml that isn't committed in the git

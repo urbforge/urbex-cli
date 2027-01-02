@@ -99,6 +99,8 @@ type fakeKomodo struct {
 	deployed        []string
 	deployFail      bool
 	destroyed       []string
+	takenDown       []string // TakeDownStack, which takeDownErr fails
+	takeDownErr     error
 	deleted         []string
 	reconciles      int
 	actions         []map[string]any
@@ -192,6 +194,14 @@ func (f *fakeKomodo) RunAction(ctx context.Context, name string, args map[string
 func (f *fakeKomodo) DestroyStack(ctx context.Context, name string) error {
 	f.destroyed = append(f.destroyed, name)
 	return nil
+}
+func (f *fakeKomodo) TakeDownStack(ctx context.Context, name string) error {
+	f.takenDown = append(f.takenDown, name)
+	return f.takeDownErr
+}
+func (f *fakeKomodo) StackPlace(ctx context.Context, name string) (komodo.StackPlace, bool, error) {
+	cfg, ok := f.stacks[name]
+	return komodo.StackPlace{Server: cfg.ServerID, RunDirectory: cfg.RunDirectory}, ok, nil
 }
 func (f *fakeKomodo) EnsureVariable(ctx context.Context, name, value string, secret bool) error {
 	if f.variables == nil {

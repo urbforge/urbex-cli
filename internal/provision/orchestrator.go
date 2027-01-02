@@ -60,6 +60,9 @@ type Rollouter interface {
 	MissingImages(ctx context.Context, project string, services []manifest.Service, version string) ([]string, error)
 	WaitDeployed(ctx context.Context, t rollout.Target, repo envrepo.Repo) ([]rollout.Deployed, error)
 	RemoveEnv(ctx context.Context, t rollout.Target) error
+	RemoveServices(ctx context.Context, project, env string, services []string, staying map[string]bool) error
+	RemoveHosts(ctx context.Context, hosts []string, repo envrepo.Repo) error
+	RemoveBuilds(ctx context.Context, project string, services []string) error
 	RemoveServers(ctx context.Context, t rollout.Target) error
 	RemoveProject(ctx context.Context, project string, services []manifest.Service) error
 	Shell(project, env, service string) pgadmin.Shell
@@ -202,6 +205,20 @@ func (o *Orchestrator) Plan(ctx context.Context, opts Options) error {
 		return err
 	}
 	o.printEnvChanges(opts.Env, changes, true)
+	ledger, err := o.loadLedger(opts)
+	if err != nil {
+		return err
+	}
+	existing, err := o.existingContainers(ctx)
+	if err != nil {
+		return err
+	}
+	allocations, _ := o.lookupAllocations(ledger, opts.Env)
+	removed, err := o.removedServices(ctx, opts.Env, envrepo.Repo{Path: opts.GitOpsRepoPath}, allocations, existing)
+	if err != nil {
+		return err
+	}
+	o.printRemoved(opts.Env, removed, true, false)
 	return nil
 }
 
@@ -252,8 +269,40 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 	if err := o.refuseMovedVolumes(ctx, opts.Env, allocations, existed, opts.DeleteData); err != nil {
 		return err
 	}
+	repo := envrepo.Repo{Path: opts.GitOpsRepoPath}
+	removed, err := o.removedServices(ctx, opts.Env, repo, allocations, existed)
+	if err != nil {
+		return err
+	}
+	if err := refuseRemovedVolumes(opts.Env, removed, opts.DeleteData); err != nil {
+		return err
+	}
 	if err := o.refuseReplacingVolumes(ctx, tfDir, env, opts.Env, volumes, opts.DeleteData); err != nil {
 		return err
+	}
+	// Before Terraform: a group's machine shrinks once the application is
+	// down, and one that goes can still stop its containers.
+	o.printRemoved(opts.Env, removed, false, opts.DeleteData)
+	staying := map[string]bool{}
+	for hostname, entry := range allocations {
+		staying[hostname] = before[hostname] && (existed == nil || existed[entry.VMID])
+	}
+	removeStacks := func() error {
+		return o.Rollout.RemoveServices(ctx, o.Manifest.Project, opts.Env, removedNames(removed), staying)
+	}
+	removedVolumes, err := removedVolumesVar(removed)
+	if err != nil {
+		return err
+	}
+	// An agent that doesn't answer - its machine made again by an apply
+	// that stopped there - is what Ansible repairs: try again after it.
+	// Volumes are emptied by then, so with those the containers come first.
+	stacksLeft := removeStacks()
+	if stacksLeft != nil {
+		if removedVolumes != "" {
+			return stacksLeft
+		}
+		fmt.Fprintf(o.Out, "%v - trying again once the machines are configured.\n", stacksLeft)
 	}
 	if err := runner.TerraformChange(ctx, o.Runner, o.Out, tfDir, "apply", env); err != nil {
 		return err
@@ -319,7 +368,7 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 		return fmt.Errorf("writing ansible inventory: %w", err)
 	}
 	o.Progress.Begin(PhaseConfigure)
-	if err := o.runAnsible(ctx, opts); err != nil {
+	if err := o.runAnsible(ctx, opts, removedVolumes); err != nil {
 		return err
 	}
 
@@ -330,7 +379,6 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 	if err := o.refresh(ctx, opts); err != nil {
 		return err
 	}
-	repo := envrepo.Repo{Path: opts.GitOpsRepoPath}
 	target, err := o.linkedTarget(ctx, opts.Env, repo)
 	if err != nil {
 		return err
@@ -363,6 +411,14 @@ func (o *Orchestrator) Apply(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	defer resume()
+	if stacksLeft != nil {
+		if err := removeStacks(); err != nil {
+			return err
+		}
+	}
+	if err := o.finishRemoval(ctx, opts.Env, repo, removed); err != nil {
+		return err
+	}
 	if err := o.sync(ctx, opts, "apply"); err != nil {
 		return err
 	}
@@ -1179,7 +1235,18 @@ func (o *Orchestrator) Destroy(ctx context.Context, opts Options) error {
 		return nil
 	}
 	o.Progress.Begin(PhaseDestroyCheck)
-	if err := o.checkDeleteData(ctx, opts, toDestroy, allocations); err != nil {
+	repo := envrepo.Repo{Path: opts.GitOpsRepoPath}
+	existing, err := o.existingContainers(ctx)
+	if err != nil {
+		return err
+	}
+	// Services urbex.yaml no longer declares that no apply has removed
+	// yet: the environment's folder, the proof of them, goes below.
+	removed, err := o.removedServices(ctx, opts.Env, repo, allocations, existing)
+	if err != nil {
+		return err
+	}
+	if err := o.checkDeleteData(ctx, opts, toDestroy, allocations, removed); err != nil {
 		return err
 	}
 
@@ -1194,9 +1261,11 @@ func (o *Orchestrator) Destroy(ctx context.Context, opts Options) error {
 			stacks.Services = append(append([]manifest.Service{}, toDestroy...), svc)
 		}
 	}
-	repo := envrepo.Repo{Path: opts.GitOpsRepoPath}
 	o.Progress.Begin(PhaseDestroyStacks)
 	if o.Rollout != nil {
+		if err := o.Rollout.RemoveServices(ctx, o.Manifest.Project, opts.Env, removedNames(removed), nil); err != nil {
+			return fmt.Errorf("removing komodo stacks: %w", err)
+		}
 		if err := o.Rollout.RemoveEnv(ctx, stacks); err != nil {
 			return fmt.Errorf("removing komodo stacks: %w", err)
 		}
@@ -1207,6 +1276,9 @@ func (o *Orchestrator) Destroy(ctx context.Context, opts Options) error {
 	}
 	if err := o.unregisterDNS(ctx, opts.Env, toDestroy, allocations); err != nil {
 		return fmt.Errorf("removing internal dns: %w", err)
+	}
+	if err := o.unlinkRemoved(ctx, opts.Env, repo, removed); err != nil {
+		return fmt.Errorf("removing the addresses of %s: %w", strings.Join(removedNames(removed), ", "), err)
 	}
 	if err := o.unpublishWeb(ctx, opts.Env); err != nil {
 		return fmt.Errorf("removing the web frontend from cloudflare: %w", err)
@@ -1331,12 +1403,17 @@ func (o *Orchestrator) Destroy(ctx context.Context, opts Options) error {
 	return nil
 }
 
-func (o *Orchestrator) runAnsible(ctx context.Context, opts Options) error {
+// runAnsible runs the project playbook, with extraVars (JSON) if any.
+func (o *Orchestrator) runAnsible(ctx context.Context, opts Options, extraVars string) error {
 	ansibleDir := filepath.Join(opts.GitOpsRepoPath, "ansible", "projects", o.Manifest.Project, opts.Env)
+	args := []string{"-i", "inventory.yml", filepath.Join(opts.GitOpsRepoPath, "ansible", "project-playbook.yml")}
+	if extraVars != "" {
+		args = append(args, "--extra-vars", extraVars)
+	}
 	if err := o.Runner.Run(ctx, runner.Command{
 		Dir:  ansibleDir,
 		Name: "ansible-playbook",
-		Args: []string{"-i", "inventory.yml", filepath.Join(opts.GitOpsRepoPath, "ansible", "project-playbook.yml")},
+		Args: args,
 		Env:  o.Credentials.Env("URBEX_KOMODO_ONBOARDING_KEY", "URBEX_AGE_KEY"),
 	}); err != nil {
 		return fmt.Errorf("ansible-playbook: %w", err)

@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,6 +97,12 @@ type fakeRollout struct {
 	serversRemoved               int
 	projectsRemoved              []string
 	mainBuilds                   int
+	// removals are what RemoveServices, RemoveHosts and RemoveBuilds were
+	// asked to remove, in order; removeErr fails RemoveServices.
+	removals  []string
+	removeErr error
+	// removeErrOnce: only the first time.
+	removeErrOnce bool
 	// mainVersion is what a build of main sets following environments to.
 	mainVersion string
 	releases    []forge.Tag
@@ -221,6 +229,36 @@ func (f *fakeRollout) WaitDeployed(ctx context.Context, t rollout.Target, repo e
 
 func (f *fakeRollout) RemoveEnv(ctx context.Context, t rollout.Target) error {
 	f.removedEnvs = append(f.removedEnvs, t)
+	return nil
+}
+
+func (f *fakeRollout) RemoveServices(ctx context.Context, project, env string, services []string, staying map[string]bool) error {
+	for _, s := range services {
+		f.removals = append(f.removals, "stack "+rollout.ResourceName(project, s, env))
+	}
+	for _, host := range slices.Sorted(maps.Keys(staying)) {
+		if len(services) > 0 && staying[host] {
+			f.removals = append(f.removals, "staying "+host)
+		}
+	}
+	err := f.removeErr
+	if f.removeErrOnce {
+		f.removeErr = nil
+	}
+	return err
+}
+
+func (f *fakeRollout) RemoveHosts(ctx context.Context, hosts []string, repo envrepo.Repo) error {
+	for _, h := range hosts {
+		f.removals = append(f.removals, "host "+h)
+	}
+	return nil
+}
+
+func (f *fakeRollout) RemoveBuilds(ctx context.Context, project string, services []string) error {
+	for _, s := range services {
+		f.removals = append(f.removals, "build "+rollout.BuildName(project, s))
+	}
 	return nil
 }
 

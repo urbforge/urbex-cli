@@ -680,6 +680,50 @@ func (c *Client) DestroyStack(ctx context.Context, name string) error {
 	return nil
 }
 
+// TakeDownStack takes the named Stack's containers down, as DestroyStack
+// does, and fails if they aren't: for a Stack on a machine that stays,
+// whose containers would keep running with no Stack to show them.
+func (c *Client) TakeDownStack(ctx context.Context, name string) error {
+	return c.executeStack(ctx, "DestroyStack", name)
+}
+
+// StackPlace is where a Stack runs: its Server, by name ("" if Komodo no
+// longer has it), and its folder in the repo.
+type StackPlace struct {
+	Server, RunDirectory string
+}
+
+// StackPlace returns where the named Stack runs, and whether it exists.
+func (c *Client) StackPlace(ctx context.Context, name string) (StackPlace, bool, error) {
+	exists, err := c.resourceExists(ctx, "Stack", name)
+	if err != nil || !exists {
+		return StackPlace{}, false, err
+	}
+	var stack struct {
+		Config struct {
+			ServerID     string `json:"server_id"`
+			RunDirectory string `json:"run_directory"`
+		} `json:"config"`
+	}
+	if err := c.call(ctx, "read", "GetStack", map[string]string{"stack": name}, &stack); err != nil {
+		return StackPlace{}, false, fmt.Errorf("reading komodo stack %s: %w", name, err)
+	}
+	var servers []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := c.call(ctx, "read", "ListServers", map[string]any{}, &servers); err != nil {
+		return StackPlace{}, false, fmt.Errorf("listing komodo servers: %w", err)
+	}
+	place := StackPlace{RunDirectory: stack.Config.RunDirectory}
+	for _, sv := range servers {
+		if sv.ID == stack.Config.ServerID {
+			place.Server = sv.Name
+		}
+	}
+	return place, true, nil
+}
+
 // Update is Komodo's record of one operation (e.g. a build run).
 type Update struct {
 	ID struct {

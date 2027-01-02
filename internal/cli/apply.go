@@ -46,6 +46,12 @@ service's internal DNS name in Technitium, independently of Cloudflare,
 and, with Cloudflare, publishes the services marked public: true.
 Addresses are printed at the end.
 
+A service that urbex.yaml no longer has is deleted from the environment:
+its container and Stack, its folder in the GitOps repo, its public
+address and internal DNS name, and its LXC unless other services share
+it. 'urbex plan' names it first. Only what an apply of this project
+created in this environment is deleted.
+
 Each named volume becomes a mount point of its application's LXC,
 included in Proxmox's backups, and grows when its size does; a change
 that would replace an LXC with named volumes is refused, and so is
@@ -100,7 +106,7 @@ by 'urbex bootstrap'). See docs/reference/cli.md in urbforge/urbex.`,
 	cmd.Flags().StringVar(&gitopsRepoPath, "gitops-repo", "", "local working directory of the GitOps repo (or set URBEX_GITOPS_REPO)")
 	cmd.Flags().StringVar(&repoDir, "repo-dir", ".", "path to the app's git repo, used to create the project's main branch on Forgejo if it is missing")
 
-	cmd.Flags().BoolVar(&deleteData, "delete-data", false, "delete the LXC and the named volumes of an application removed from urbex.yaml")
+	cmd.Flags().BoolVar(&deleteData, "delete-data", false, "delete an application removed from urbex.yaml that has named volumes, with their data")
 	events.Register(cmd)
 
 	return cmd

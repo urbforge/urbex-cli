@@ -91,6 +91,8 @@ type Komodo interface {
 	gitopspause.Komodo
 	RunAction(ctx context.Context, name string, args map[string]any) (*komodo.Update, error)
 	DestroyStack(ctx context.Context, name string) error
+	TakeDownStack(ctx context.Context, name string) error
+	StackPlace(ctx context.Context, name string) (komodo.StackPlace, bool, error)
 	DeleteResource(ctx context.Context, kind, name string) error
 	WaitIdle(ctx context.Context, builds []string, action string, timeout time.Duration) error
 	TagResource(ctx context.Context, kind, name string, tags ...string) error
