@@ -32,7 +32,7 @@ func newBootstrapCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "bootstrap",
 		Short: "Provision the base platform services on a fresh Proxmox server",
-		Long: `Provisions the base-service LXCs (Gitea, Komodo, Technitium, Keycloak,
+		Long: bootstrapDeprecation.help(`Provisions the base-service LXCs (Gitea, Komodo, Technitium, Keycloak,
 observability) on Proxmox via Terraform + Ansible, into the given GitOps
 repo working directory.
 
@@ -68,8 +68,9 @@ from a PBS onto their VMIDs - and only the workspace is new: the
 credentials come back from the copy, the GitOps repo from the restored
 forge, and bootstrap runs as usual over the machines.
 
-See docs/reference/cli.md in urbforge/urbex.`,
+See docs/reference/cli.md in urbforge/urbex.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			bootstrapDeprecation.warn(cmd)
 			repoPath, err := resolveGitOpsRepoPath(gitopsRepoPath)
 			if err != nil {
 				return err
